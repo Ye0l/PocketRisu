@@ -121,6 +121,7 @@ export const helpEn = {
         requestretrys: "This option is used to set the number of request retrys when request fails.",
         chatLoadInitialPages: "Number of recent chat messages to render when a chat screen opens. Higher values show more history immediately but can make long chats heavier to open.",
         chatLoadAdditionalPages: "Number of older chat messages to render each time you scroll to the top. Higher values reduce repeated loading but can make each load heavier.",
+        chatVirtualization: "Renders only the messages near the visible area and unmounts the rest, so long chats stay light while scrolling. Replaces the chat load counts. Scripts or plugins that look for messages outside the visible area in the page may not find them.",
         emotionPrompt: "This option is used to set the prompt that is used to detect emotion. if it is blank, it will use the default prompt.",
         additionalParams:
             'Additional parameters that would be added to the request body. if you want to exclude some parameters, you can put `{{none}}` to the value. if you want to add a header instead of body, you can put `header::` in front of the key like `header::Authorization`. if you want value as json, you can put `json::` in front of the value like `json::{"key":"value"}`. otherwise, type of the value would be determined automatically.',

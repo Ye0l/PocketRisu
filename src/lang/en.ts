@@ -542,6 +542,7 @@ export const languageEnglish = {
     loreBookToken: "Lorebook Max Tokens",
     chatLoadInitialPages: "Initial Chat Load Count",
     chatLoadAdditionalPages: "Additional Chat Load Count",
+    chatVirtualization: "Chat Virtualization (Experimental)",
     removeCharacter: "Remove Character",
     deactivateCharacter: "Deactivate Character",
     deactivateCharacterConfirm: (name: string) =>

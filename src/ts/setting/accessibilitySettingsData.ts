@@ -213,11 +213,20 @@ export const accessibilitySettingsItems: SettingItem[] = [
         }
     },
     {
+        id: 'acc.chatVirtualization',
+        type: 'check',
+        labelKey: 'chatVirtualization',
+        bindKey: 'chatVirtualization',
+        helpKey: 'chatVirtualization',
+        keywords: ['chat', 'virtualization', 'virtual', 'scroll', 'performance', 'render', 'window'],
+    },
+    {
         id: 'acc.chatLoadInitialPages',
         type: 'number',
         labelKey: 'chatLoadInitialPages',
         bindKey: 'chatLoadInitialPages',
         helpKey: 'chatLoadInitialPages',
+        condition: (ctx) => !ctx.db.chatVirtualization,
         options: { min: 1 },
         keywords: ['chat', 'load', 'initial', 'pages', 'scroll', 'message', 'count'],
     },
@@ -227,6 +236,7 @@ export const accessibilitySettingsItems: SettingItem[] = [
         labelKey: 'chatLoadAdditionalPages',
         bindKey: 'chatLoadAdditionalPages',
         helpKey: 'chatLoadAdditionalPages',
+        condition: (ctx) => !ctx.db.chatVirtualization,
         options: { min: 1 },
         keywords: ['chat', 'load', 'additional', 'pages', 'scroll', 'message', 'count'],
     },
@@ -384,6 +394,7 @@ export const accessibilityScrollItems = pick([
     'acc.alwaysScrollToNewMessage',
     'acc.newMessageButtonStyle',
     'acc.nodeOnlyScrollButtonType',
+    'acc.chatVirtualization',
     'acc.chatLoadInitialPages',
     'acc.chatLoadAdditionalPages',
 ]);

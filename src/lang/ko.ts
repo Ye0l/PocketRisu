@@ -616,6 +616,7 @@ export const languageKorean = {
   loreBookToken: "로어북 최대 토큰",
   chatLoadInitialPages: "채팅 초기 로딩 개수",
   chatLoadAdditionalPages: "채팅 추가 로딩 개수",
+  chatVirtualization: "채팅 가상화 (실험적)",
   removeCharacter: "캐릭터 삭제",
   deactivateCharacter: "캐릭터 비활성화",
   deactivateCharacterConfirm: (name: string) =>
