@@ -79,9 +79,10 @@ import { isMobile } from 'src/ts/platform'
     let scrollNavTimer: ReturnType<typeof setTimeout> | null = null
     let chatsInstance: any = $state()
     let isScrollingToMessage = $state(false)
-    // Screenshots need every message in the DOM, so windowing pauses for them.
+    // Screenshots and jumps to a message need the messages in the DOM at once,
+    // so progressive rendering pauses for them.
     let screenshotInProgress = $state(false)
-    let chatVirtualized = $derived(!!DBState.db.chatVirtualization && !screenshotInProgress)
+    let chatProgressive = $derived(!!DBState.db.chatProgressiveRender && !screenshotInProgress && !isScrollingToMessage)
     let { openModuleList = $bindable(false), openChatList = $bindable(false), customStyle = '' }: Props = $props();
     let currentCharacter = $derived(DBState.db.characters[$selectedCharID])
     let currentChatSlot = $derived(currentCharacter?.chats[currentCharacter.chatPage])
@@ -197,26 +198,21 @@ import { isMobile } from 'src/ts/platform'
     }
 
     // Top of currently loaded messages (no force-load of older pages).
-    // With windowing every message counts as loaded: mount the oldest first.
-    // The scroll is instant then, since the window's scroll corrections would
-    // cut a smooth one short.
     function scrollToLoadedTop() {
-        if (chatVirtualized) chatsInstance?.revealMessage?.(0)
         const container = document.querySelector('.default-chat-screen') as HTMLElement | null
         if (!container) return
         const messages = getLoadedMessages(container)
         if (messages.length === 0) return
-        scrollWithinContainer(messages[0].el, container, { block: 'start', behavior: chatVirtualized ? 'instant' : 'smooth' })
+        scrollWithinContainer(messages[0].el, container, { block: 'start', behavior: 'smooth' })
     }
 
     // Literal bottom of the scroll (end of the latest message).
     function scrollToLoadedBottom() {
-        if (chatVirtualized) chatsInstance?.revealMessage?.(currentChat.length - 1)
         const container = document.querySelector('.default-chat-screen') as HTMLElement | null
         if (!container) return
         const messages = getLoadedMessages(container)
         if (messages.length === 0) return
-        scrollWithinContainer(messages[messages.length - 1].el, container, { block: 'end', behavior: chatVirtualized ? 'instant' : 'smooth' })
+        scrollWithinContainer(messages[messages.length - 1].el, container, { block: 'end', behavior: 'smooth' })
     }
 
     function navigateMessage(direction: 'prev' | 'next') {
@@ -283,12 +279,7 @@ import { isMobile } from 'src/ts/platform'
             const totalMessages = currentChat.length
             const neededLoadPages = totalMessages - index + 5
 
-            if(chatVirtualized){
-                chatsInstance?.revealMessage?.(Math.max(0, index - 3))
-                chatsInstance?.revealMessage?.(index)
-                await tick()
-            }
-            else if(loadPages < neededLoadPages){
+            if(loadPages < neededLoadPages){
                 loadPages = neededLoadPages
                 await tick()
             }
@@ -1402,15 +1393,17 @@ import { isMobile } from 'src/ts/platform'
             }
             //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here
             const scrolled = (e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop)
-            if(!chatVirtualized && scrolled < 100 && currentChat.length > loadPages){
+            // Progressive rendering loads the next page well before the top, as
+            // it takes a few frames to mount.
+            //@ts-expect-error clientHeight doesn't exist on EventTarget, but target is HTMLElement here
+            const loadThreshold = chatProgressive ? e.target.clientHeight * 1.5 : 100
+            if(scrolled < loadThreshold && currentChat.length > loadPages){
                 loadPages += getAdditionalChatLoadPages(DBState.db)
             }
             const chatTarget = e.target as HTMLElement;
             const chatsContainer = (DBState.db.fixedChatTextarea && chatTarget.children[1]) ? chatTarget.children[1] : chatTarget.children[0];
             const lastEl = chatsContainer?.firstElementChild;
-            const isAtBottom = chatVirtualized
-                ? (chatsInstance?.isNearLatest?.() ?? true)
-                : lastEl ? lastEl.getBoundingClientRect().top <= chatTarget.getBoundingClientRect().bottom + 100 : true;
+            const isAtBottom = lastEl ? lastEl.getBoundingClientRect().top <= chatTarget.getBoundingClientRect().bottom + 100 : true;
             if(isAtBottom){
                 showNewMessageButton = false;
             }
@@ -1458,7 +1451,7 @@ import { isMobile } from 'src/ts/platform'
                 bind:this={chatsInstance}
                 messages={currentChat}
                 loadPages={loadPages}
-                virtualize={chatVirtualized}
+                progressive={chatProgressive}
                 onReroll={reroll}
                 onNextSwipe={nextSwipe}
                 onDeleteSwipe={deleteSwipe}
@@ -1470,7 +1463,7 @@ import { isMobile } from 'src/ts/platform'
                 bind:hasNewUnreadMessage={showNewMessageButton}
             />
 
-            {#if chatVirtualized || currentChat.length <= loadPages}
+            {#if currentChat.length <= loadPages}
                 <Chat
                     character={createSimpleCharacter(DBState.db.characters[$selectedCharID])}
                     name={DBState.db.characters[$selectedCharID].name}
