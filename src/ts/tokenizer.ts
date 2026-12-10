@@ -4,11 +4,9 @@ import { type character, type Chat, getCurrentCharacter, getDatabase } from "./s
 import type { MultiModal, OpenAIChat } from "./process/index.svelte";
 import { supportsInlayImage } from "./process/files/inlays";
 import { risuChatParser } from "./parser/parser.svelte";
-import { tokenizeGGUFModel } from "./process/models/local";
 import { globalFetch } from "./globalApi.svelte";
 import { getModelInfo, LLMTokenizer, type LLMModel } from "./model/modellist";
 import { pluginV2 } from "./plugins/plugins.svelte";
-import type { GemmaTokenizer } from "@huggingface/transformers";
 import { LRUMap } from 'mnemonist';
 import { makeHashedStorageKey, readPersistentJson, writePersistentJson } from "./storage/persistentKv";
 
@@ -110,7 +108,7 @@ export async function encode(data:string, modelId?:string):Promise<(number[]|Uin
             case 'novellist':
                 result = await tokenizeWebTokenizers(data, 'novellist'); break;
             case 'llama3':
-                result = await tokenizeWebTokenizers(data, 'llama'); break;
+                result = await tokenizeWebTokenizers(data, 'llama3'); break;
             case 'gemma':
                 result = await gemmaTokenize(data); break;
             case 'cohere':
@@ -133,7 +131,7 @@ export async function encode(data:string, modelId?:string):Promise<(number[]|Uin
             case 'novellist':
                 result = await tokenizeWebTokenizers(data, 'novellist'); break;
             case 'llama3':
-                result = await tokenizeWebTokenizers(data, 'llama'); break;
+                result = await tokenizeWebTokenizers(data, 'llama3'); break;
             case 'gemma':
                 result = await gemmaTokenize(data); break;
             case 'cohere':
@@ -161,8 +159,6 @@ export async function encode(data:string, modelId?:string):Promise<(number[]|Uin
             result = await tokenizeWebTokenizers(data, 'mistral');
         } else if(modelInfo.tokenizer === LLMTokenizer.Llama){
             result = await tokenizeWebTokenizers(data, 'llama');
-        } else if(modelInfo.tokenizer === LLMTokenizer.Local){
-            result = await tokenizeGGUFModel(data);
         } else if(modelInfo.tokenizer === LLMTokenizer.tiktokenO200Base){
             result = await tikJS(data, 'o200k_base');
         } else if(modelInfo.tokenizer === LLMTokenizer.GoogleCloud && db.googleClaudeTokenizing){
@@ -231,22 +227,8 @@ async function tokenizeGoogleCloud(text:string, modelId?:string) {
     return new Uint32Array(count)
 }
 
-// Shared in-flight load, same rule as the maps above: concurrent counts
-// (several TokenCount mounts at once) used to fetch and parse the 9MB vocab
-// once each. A failed load is dropped so a later call can retry.
-let gemmaTokenizer:Promise<GemmaTokenizer> | null = null
 async function gemmaTokenize(text:string) {
-    if(!gemmaTokenizer){
-        const pending = (async () => {
-            const {GemmaTokenizer} = await import('@huggingface/transformers')
-            return new GemmaTokenizer(
-                await (await fetch("/token/llama/llama3.json")
-            ).json(), {})
-        })()
-        gemmaTokenizer = pending
-        pending.catch(() => { if (gemmaTokenizer === pending) gemmaTokenizer = null })
-    }
-    return (await gemmaTokenizer).encode(text)
+    return await tokenizeWebTokenizers(text, 'gemma')
 }
 
 async function loadTikParser(model:string):Promise<Tiktoken> {
@@ -274,7 +256,9 @@ async function tikJS(text:string, model='cl100k_base') {
         tikParsers.set(model, pending)
         pending.catch(() => tikParsers.delete(model))
     }
-    return (await pending).encode(text)
+    // Count special token strings such as <|endoftext|> as plain text: by default
+    // tiktoken throws on them, which stopped generation when a chat contained one (#110).
+    return (await pending).encode(text, [], [])
 }
 
 async function geminiTokenizer(text:string) {
@@ -334,8 +318,10 @@ async function loadWebTokenizer(type:tokenizerType):Promise<Tokenizer> {
                 await (await fetch("/token/mistral/tokenizer.model")
             ).arrayBuffer())
         case 'gemma':
+            // Gemini and Gemma 3 share this 262k vocab; it is the file
+            // google-genai's LocalTokenizer counts with.
             return await webTokenizer.Tokenizer.fromSentencePiece(
-                await (await fetch("/token/gemma/tokenizer.model")
+                await (await fetch("/token/gemma3/tokenizer.model")
             ).arrayBuffer())
         case 'DeepSeek':
             return await webTokenizer.Tokenizer.fromJSON(
@@ -478,7 +464,20 @@ async function getPersistedStrongBan(cacheKey: string) {
 
 export async function strongBan(data:string, bias:{[key:number]:number}) {
 
-    const cacheKey = 'strongBan_' + data
+    // Token ids only mean something in one vocab, so key the persisted ids by
+    // the same tokenizer inputs encode() picks a vocab from. The old key was
+    // the text alone and kept serving ids from whichever vocab counted first.
+    const db = getDatabase()
+    const pluginTokenizer = pluginV2.providerOptions.get(db.currentPluginProvider)?.tokenizer ?? "none"
+    const cacheKey = 'strongBan_' + getHash(
+        data,
+        db.aiModel,
+        db.customTokenizer,
+        db.currentPluginProvider,
+        db.googleClaudeTokenizing,
+        getModelInfo(db.aiModel),
+        pluginTokenizer
+    )
     const cached = await getPersistedStrongBan(cacheKey)
     if(cached){
         return cached

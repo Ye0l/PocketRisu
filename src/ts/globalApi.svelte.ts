@@ -9,15 +9,16 @@ import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingS
 import { recordDbTransferSize } from "./transferSize";
 import { newSaveTiming, recordSaveSample, type SaveOutcome, type SaveTiming } from "./storage/saveMetrics";
 import { loadPlugins } from "./plugins/plugins.svelte";
-import { alertConfirm, alertConfirmMulti, alertError, alertMd, alertNormalWait, alertSelect, alertTOS, waitAlert, notifySuccess, notifyError, notifyInfo } from "./alert";
+import { alertClear, alertConfirm, alertConfirmMulti, alertError, alertMd, alertNormalWait, alertSelect, alertTOS, alertWait, waitAlert, notifySuccess, notifyError, notifyInfo } from "./alert";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
-import { decodeRisuSave, encodeRisuSaveLegacy, findDangerousChatOps, normalizeJSON, RisuSaveEncoder, RisuSavePatcher, type toSaveType } from "./storage/risuSave";
+import { decodeRisuSave, encodeRisuSaveLegacy, findDangerousChatOps, normalizeJSON, RisuSaveEncoder, RisuSavePatcher, type RisuSavePatcherSnapshot, type toSaveType } from "./storage/risuSave";
 import { isHydrating, saveChatToServer, ensureChatHydrated, chatToStub, classifyChat, convertStubsToPlaceholders } from "./storage/chatStorage";
 import { AutoStorage } from "./storage/autoStorage";
 import {
     ConflictError,
+    isRequestTimeout,
     type PersistWarning,
     type AssetManifestDescriptor,
     type AssetManifestOperation,
@@ -588,10 +589,30 @@ export async function saveDb() {
         channel = new BroadcastChannel('risu-db')
     }
     // Every way this tab loses the writer role ends here. Saving stops first
-    // (gotChannel); a reload then happens as before when nothing is unsaved,
-    // otherwise only after the user chose it, with the unsaved edits
-    // downloadable first. Cancel keeps the tab open with saving paused.
+    // (gotChannel); a reload then follows, on its own for a return check
+    // with nothing unsaved, otherwise once the user confirmed it, with any
+    // unsaved edits downloadable first. Cancel keeps the tab open with saving
+    // paused.
     let handoffDialogOpen = false
+    // The user chose to keep working in this tab: take the writer role back
+    // before reloading, or a holder that keeps saving on its own (a tab left
+    // open on another device) turns this one stale again after every reload.
+    // The screen stays blocked while the claim is under way; an edit that
+    // still slipped in (a plugin, a finishing reply) would be reloaded away,
+    // so then it returns false and the caller offers the unsaved-edits choice.
+    async function claimAndReload(): Promise<boolean> {
+        const seq = editSeq
+        alertWait(language.loading)
+        try {
+            await forageStorage.claimWriterLock()
+        } catch { /* handled like a refused claim: the reload takes over with its first action */ }
+        if (editSeq !== seq) {
+            alertClear()
+            return false
+        }
+        location.reload()
+        return true
+    }
     async function resolveSessionHandoff(kind: 'tab' | 'return', reason: string | null = null) {
         if (handoffDialogOpen) return
         handoffDialogOpen = true
@@ -600,12 +621,35 @@ export async function saveDb() {
             if (saveInFlight) await saveInFlight.catch(() => {})
             if (editSeq <= savedEditSeq) {
                 if (kind === 'return') {
-                    try { sessionStorage.setItem('risu-session-handoff-reload', '1') } catch { /* toast is best-effort */ }
-                } else {
-                    await alertNormalWait(reason === 'ACCOUNT_IMPORT_ACTIVE' ? language.risuAccountImportActive : language.activeTabChange)
+                    // A reload the user did not ask for never claims. Its
+                    // mark lets the next page notice a repeat; without
+                    // storage a repeat would go unnoticed, so ask right away.
+                    let marked = false
+                    try {
+                        sessionStorage.setItem('risu-session-handoff-reload', String(Date.now()))
+                        marked = true
+                    } catch { /* ask below */ }
+                    if (marked) {
+                        location.reload()
+                        return
+                    }
                 }
-                location.reload()
-                return
+                // An account import refuses every claim, so none is asked for.
+                if (reason === 'ACCOUNT_IMPORT_ACTIVE') {
+                    await alertNormalWait(language.risuAccountImportActive)
+                    location.reload()
+                    return
+                }
+                // Only the button counts as the user's answer. The dialog
+                // also closes without one (cancel, outside click, or other
+                // code clearing alerts), and that must not take the lock
+                // from a device that may be in use: saving stays paused.
+                const choice = await alertConfirmMulti(language.activeTabChange, [language.confirm])
+                if (choice !== 0) {
+                    notifyInfo(language.sessionUnsavedPaused)
+                    return
+                }
+                if (await claimAndReload()) return
             }
             while (true) {
                 const choice = await alertConfirmMulti(language.sessionUnsavedTitle, [
@@ -621,8 +665,12 @@ export async function saveDb() {
                     continue
                 }
                 if (choice === 1) {
-                    location.reload()
-                    return
+                    if (reason === 'ACCOUNT_IMPORT_ACTIVE') {
+                        location.reload()
+                        return
+                    }
+                    if (await claimAndReload()) return
+                    continue
                 }
                 notifyInfo(language.sessionUnsavedPaused)
                 return
@@ -671,9 +719,11 @@ export async function saveDb() {
     // Cross-device single-writer lock: mirrors BroadcastChannel behavior
     // across devices via server-side session check (423 → deactivate).
     // With reload-on-return below, a write actually reaching 423 means TRUE
-    // simultaneous use of two devices — rare, and the attempted change cannot
+    // simultaneous use of two devices, or a tab left open on another device
+    // that keeps saving on its own — rare, and the attempted change cannot
     // be saved — so it stays an explicit blocking modal, never an automatic
-    // reload that would eat the user's action without a word.
+    // reload that would eat the user's action without a word. Its OK claims
+    // the lock for this tab (claimAndReload).
     window.addEventListener('risu-session-deactivated', handOffSession)
 
     // Reload-on-return: while this tab was hidden, another device may have
@@ -684,6 +734,12 @@ export async function saveDb() {
     // 'fresh' means our copy is still current and the next user action simply
     // takes the lock back with no reload at all.
     let lastLockReturnCheck = 0
+    // When the previous page life ended in a reload-on-return. Stale again
+    // soon after one means something keeps saving elsewhere (a tab left open
+    // on another device): another silent reload would only repeat, so the
+    // user is asked instead, and confirming takes the lock (claimAndReload).
+    const RETURN_RELOAD_REPEAT_MS = 60_000
+    let returnReloadAt = 0
     const checkWriterLockOnReturn = () => {
         const nowMs = Date.now()
         if (nowMs - lastLockReturnCheck < 5000) return
@@ -700,9 +756,12 @@ export async function saveDb() {
                 return
             }
             const state = await forageStorage.getWriterLockState()
+            // Holding the lock ends a run of stale returns. 'fresh' does not:
+            // the other device may simply not have saved again yet.
+            if (state === 'active') returnReloadAt = 0
             if (state !== 'stale' || gotChannel) return
             gotChannel = true
-            await resolveSessionHandoff('return')
+            await resolveSessionHandoff(Date.now() - returnReloadAt < RETURN_RELOAD_REPEAT_MS ? 'tab' : 'return')
         })().catch(() => { /* status check failed — do nothing, write path 423 still guards */ })
     }
     window.addEventListener('focus', checkWriterLockOnReturn)
@@ -713,8 +772,10 @@ export async function saveDb() {
     // Post-handoff notice from a reload-on-return in the previous page life.
     // Delayed so the toast container is mounted before it fires.
     try {
-        if (sessionStorage.getItem('risu-session-handoff-reload')) {
+        const handoffReload = sessionStorage.getItem('risu-session-handoff-reload')
+        if (handoffReload) {
             sessionStorage.removeItem('risu-session-handoff-reload')
+            returnReloadAt = Number(handoffReload) || 0
             setTimeout(() => notifyInfo(language.sessionHandoffReload), 1500)
         }
     } catch { /* storage unavailable — skip the notice */ }
@@ -731,6 +792,16 @@ export async function saveDb() {
     }
 
     let patcher = new RisuSavePatcher()
+    // The patcher's state from before this attempt's set(), until the server
+    // has taken the attempt (patch or full write answered, or a rebase put
+    // the server's data in place). set() moves the baseline to the local
+    // state before the request is sent; when the attempt fails, triggerSave
+    // restores this so the retry sends the failed edits again and a rebase
+    // compares against what the server actually had (#114).
+    let unconfirmedAttempt: { patcher: RisuSavePatcher, snapshot: RisuSavePatcherSnapshot } | null = null
+    // The last attempt ended because a request got no answer in time; the
+    // link is then probably down (see flushSavesImpl).
+    let lastAttemptTimedOut = false
     if (supportsPatchSync) {
         await patcher.init(patchSyncBaseline ?? getDatabase())
         activeSavePatcher = patcher
@@ -1059,7 +1130,7 @@ export async function saveDb() {
             return
         }
         try {
-            const serverBytes = await forageStorage.getItem('database/database.bin') as unknown as Uint8Array
+            const serverBytes = await forageStorage.getItem('database/database.bin', { saveDeadline: true }) as unknown as Uint8Array
             const readEtag = forageStorage.getDbEtag()
             if (!serverBytes || serverBytes.length === 0 || readEtag !== writtenEtag) {
                 // Someone else wrote meanwhile (or the read did not match the
@@ -1117,28 +1188,41 @@ export async function saveDb() {
     ) {
         const etagBeforeRebase = forageStorage.getDbEtag()
         forageStorage.setDbEtag(conflictEtag ?? null)
-        const latestData = await forageStorage.getItem('database/database.bin') as unknown as Uint8Array
-        if (latestData && latestData.length > 0) {
-            const latestDb = await decodeRisuSave(latestData) as Database
-            const localNames = new Map<string, string>(
-                (Array.isArray(db.characters) ? db.characters : [])
-                    .filter((char) => char?.chaId)
-                    .map((char) => [char.chaId, char.name || char.chaId] as [string, string]),
+        const localNames = new Map<string, string>(
+            (Array.isArray(db.characters) ? db.characters : [])
+                .filter((char) => char?.chaId)
+                .map((char) => [char.chaId, char.name || char.chaId] as [string, string]),
+        )
+        let latestDb: Database
+        // Merges the live DB and tracker as they are at the call. Changes
+        // still waiting in the tracker (queued after this save took its
+        // batch) are kept too: queued characters whole, queued chats on
+        // their own.
+        const mergeLatest = () => {
+            const generating = generatingCharacters(db)
+            toSave = withTrackedCharacters(toSave, [...generating.keys(), ...changeTracker.character])
+            const merged = mergeServerDbWithTrackedLocalChanges(
+                latestDb, db, toSave, safeStructuredClone, convertStubsToPlaceholders, syncedArchivedIds, syncedBaselineDb, normalizeJSON,
+                changeTracker.chat,
             )
-            // Merges the live DB and tracker as they are at the call. Changes
-            // still waiting in the tracker (queued after this save took its
-            // batch) are kept too: queued characters whole, queued chats on
-            // their own.
-            const mergeLatest = () => {
-                const generating = generatingCharacters(db)
-                toSave = withTrackedCharacters(toSave, [...generating.keys(), ...changeTracker.character])
-                const merged = mergeServerDbWithTrackedLocalChanges(
-                    latestDb, db, toSave, safeStructuredClone, convertStubsToPlaceholders, syncedArchivedIds, syncedBaselineDb, normalizeJSON,
-                    changeTracker.chat,
-                )
-                return { ...merged, generatingSkippedKeys: merged.skippedArchivedCharIds.flatMap((chaId) => generating.get(chaId) ?? []) }
+            return { ...merged, generatingSkippedKeys: merged.skippedArchivedCharIds.flatMap((chaId) => generating.get(chaId) ?? []) }
+        }
+        let merged: ReturnType<typeof mergeLatest>
+        // Until the swap below, a failure (the read, the decode, a deferred
+        // generation) leaves the revision this client held: the retry's patch
+        // then 409s with the server's etag and rebases again. Keeping the
+        // conflict etag would make that look like this client's own revision,
+        // and the full-write fallback would pass x-if-match over the other
+        // device's data (#114). triggerSave restores the patcher.
+        try {
+            const latestData = await forageStorage.getItem('database/database.bin', { saveDeadline: true }) as unknown as Uint8Array
+            // Nothing to merge onto: going on would leave the conflict etag
+            // adopted without the server's data, as above.
+            if (!latestData || latestData.length === 0) {
+                throw new Error('Rebase failed: the server returned no database')
             }
-            let merged = mergeLatest()
+            latestDb = await decodeRisuSave(latestData) as Database
+            merged = mergeLatest()
             // A character deactivated elsewhere while a generation streams into
             // it has no slot in the merged DB. The send pipeline addresses its
             // target by index into DBState.db, so end those generations first
@@ -1151,23 +1235,8 @@ export async function saveDb() {
                     // through its stale indices into the new database. Give
                     // up on this attempt instead: the changes are requeued by
                     // triggerSave's error path and the next attempt rebases
-                    // again once the generation has ended. The patcher's
-                    // baseline already advanced to this attempt's local state,
-                    // so restore the pre-rebase etag: the retry's patch then
-                    // 409s with the server's (foreign) etag and takes this
-                    // rebase path again, rather than the full-write fallback
-                    // an equal etag would select.
-                    forageStorage.setDbEtag(etagBeforeRebase)
-                    // And the patcher itself: its baseline advanced to this
-                    // attempt's local state in set(), which would make the
-                    // retry's rebase read every local root edit as
-                    // "unchanged since sync" and drop it. Re-seed from the
-                    // pre-attempt baseline so the retry repeats this attempt.
-                    if (supportsPatchSync && syncedBaselineDb) {
-                        patcher = new RisuSavePatcher()
-                        await patcher.init(syncedBaselineDb)
-                        activeSavePatcher = patcher
-                    }
+                    // again once the generation has ended (the etag and the
+                    // patcher are restored as for any failure here).
                     requeueTrackedChanges(toSave)
                     throw new Error('Rebase deferred: a generation for a character deactivated elsewhere has not ended yet')
                 }
@@ -1176,48 +1245,54 @@ export async function saveDb() {
                 // again; nothing awaits between the last merge and the swap.
                 merged = mergeLatest()
             }
-            const { mergedDb, skippedArchivedCharIds } = merged
-            const selectedChaId = getCurrentCharacter()?.chaId
-            setDatabase(mergedDb)
-            // selectedCharID is an index into db.characters; the merged array
-            // follows the server's order and may have gained or lost entries,
-            // so re-point it at the same character (or clear it if gone).
-            if (selectedChaId && !skippedArchivedCharIds.includes(selectedChaId)) {
-                const idx = (mergedDb.characters ?? []).findIndex((char) => char?.chaId === selectedChaId)
-                if (idx === -1) {
-                    deselectCharacter()
-                } else if (idx !== get(selectedCharID)) {
-                    selectedCharID.set(idx)
-                }
+        } catch (error) {
+            forageStorage.setDbEtag(etagBeforeRebase)
+            throw error
+        }
+        const { mergedDb, skippedArchivedCharIds } = merged
+        const selectedChaId = getCurrentCharacter()?.chaId
+        setDatabase(mergedDb)
+        // The server's data is in place: the attempt is settled, and the
+        // patcher is re-seeded from it below.
+        unconfirmedAttempt = null
+        // selectedCharID is an index into db.characters; the merged array
+        // follows the server's order and may have gained or lost entries,
+        // so re-point it at the same character (or clear it if gone).
+        if (selectedChaId && !skippedArchivedCharIds.includes(selectedChaId)) {
+            const idx = (mergedDb.characters ?? []).findIndex((char) => char?.chaId === selectedChaId)
+            if (idx === -1) {
+                deselectCharacter()
+            } else if (idx !== get(selectedCharID)) {
+                selectedCharID.set(idx)
             }
-            // A send streaming into the old database object addresses it by
-            // captured indices; let it re-resolve them against the new one.
-            notifyDatabaseRebased()
-            if (skippedArchivedCharIds.length > 0) {
-                // Deactivated on another device while this one still held
-                // edits for them; the edits were dropped (see rebaseMerge).
-                const names = skippedArchivedCharIds.map((chaId) => localNames.get(chaId) ?? chaId).join(', ')
-                console.warn('[Save] Dropped local edits to characters deactivated elsewhere:', skippedArchivedCharIds)
-                addLog({
-                    level: 'warning',
-                    source: 'save',
-                    message: '[Save] Dropped local edits to characters deactivated on another device',
-                    description: skippedArchivedCharIds.join(', '),
-                })
-                notifyError(language.rebaseSkippedArchived(names))
-                if (selectedChaId && skippedArchivedCharIds.includes(selectedChaId)) {
-                    deselectCharacter()
-                }
+        }
+        // A send streaming into the old database object addresses it by
+        // captured indices; let it re-resolve them against the new one.
+        notifyDatabaseRebased()
+        if (skippedArchivedCharIds.length > 0) {
+            // Deactivated on another device while this one still held
+            // edits for them; the edits were dropped (see rebaseMerge).
+            const names = skippedArchivedCharIds.map((chaId) => localNames.get(chaId) ?? chaId).join(', ')
+            console.warn('[Save] Dropped local edits to characters deactivated elsewhere:', skippedArchivedCharIds)
+            addLog({
+                level: 'warning',
+                source: 'save',
+                message: '[Save] Dropped local edits to characters deactivated on another device',
+                description: skippedArchivedCharIds.join(', '),
+            })
+            notifyError(language.rebaseSkippedArchived(names))
+            if (selectedChaId && skippedArchivedCharIds.includes(selectedChaId)) {
+                deselectCharacter()
             }
+        }
 
-            if (supportsPatchSync) {
-                // Seed from the server's view, not the merged result: the
-                // retry then sends the overlaid local changes as a patch
-                // instead of an empty patch that 409s into a full write.
-                patcher = new RisuSavePatcher()
-                await patcher.init(latestDb)
-                activeSavePatcher = patcher
-            }
+        if (supportsPatchSync) {
+            // Seed from the server's view, not the merged result: the
+            // retry then sends the overlaid local changes as a patch
+            // instead of an empty patch that 409s into a full write.
+            patcher = new RisuSavePatcher()
+            await patcher.init(latestDb)
+            activeSavePatcher = patcher
         }
         requeueTrackedChanges(toSave)
         changed = true
@@ -1267,6 +1342,10 @@ export async function saveDb() {
                 await saveChatToServer(chaId, chatIndex, chatId, chat)
             } catch (e) {
                 console.error(`[Save] Failed to save chat ${chaId}/${chatId}:`, e)
+                // No answer: the link is probably down, and every other chat
+                // would wait out its own deadline. They stay queued with the
+                // rest of this attempt.
+                if (isRequestTimeout(e)) throw e
                 failedChats.push({ chaId, chatId, message: errorMessage(e) })
             }
         }
@@ -1296,7 +1375,11 @@ export async function saveDb() {
 
         if (supportsPatchSync && !options?.forceFullWrite) {
             syncedArchivedIds = patcher.baselineArchivedCharacterIds()
-            syncedBaselineDb = patcher.baselineDb()
+            // Taken before set() moves the baseline; restored if this attempt
+            // fails (see unconfirmedAttempt).
+            const snapshot = patcher.snapshot()
+            unconfirmedAttempt = { patcher, snapshot }
+            syncedBaselineDb = snapshot.baselineDb
             lap()
             const patchData = await patcher.set(db, safeStructuredClone(toSave))
             timing.patchSetMs = lap()
@@ -1470,6 +1553,7 @@ export async function saveDb() {
                 // device's write.
                 const syncedEtag = forageStorage.getDbEtag()
                 const patchResult = await forageStorage.patchItem('database/database.bin', patchData)
+                if (patchResult.success) unconfirmedAttempt = null
                 timing.patchRequestMs = lap()
                 timing.server = patchResult.serverTimings
                 saved = patchResult.success
@@ -1573,7 +1657,8 @@ export async function saveDb() {
             timing.fullEncodeMs = lap()
             const currentEtag = forageStorage.getDbEtag()
             try {
-                await forageStorage.setItem('database/database.bin', dbData, currentEtag ?? undefined)
+                await forageStorage.setItem('database/database.bin', dbData, currentEtag ?? undefined, { saveDeadline: true })
+                unconfirmedAttempt = null
             } catch (conflictErr) {
                 if (conflictErr instanceof ConflictError) {
                     if (conflictErr.code === 'ARCHIVE_GUARD_REJECTED' && currentEtag && conflictErr.currentEtag === currentEtag) {
@@ -1641,8 +1726,10 @@ export async function saveDb() {
             const recordSample = (outcome: SaveOutcome) => recordSaveSample({
                 ...timing, at: Date.now(), outcome, totalMs: Math.round(performance.now() - startedAt),
             })
+            unconfirmedAttempt = null
             try {
                 const result = await persistTrackedChanges(toSave, timing, options)
+                lastAttemptTimedOut = false
                 if (result === 'saved') recordSample(timing.fullWriteReason ? 'full' : 'patch')
                 else if (result === 'retry') recordSample('retry')
                 if (result === 'saved') {
@@ -1650,6 +1737,14 @@ export async function saveDb() {
                     savedEditSeq = Math.max(savedEditSeq, editSeqAtStart)
                     savetrys = 0
                     consecutiveRetries = 0
+                    // Holding the lock ends a run of stale returns, as in the
+                    // return check. A save also passes from a fresh page that
+                    // does not hold it, so ask the server.
+                    if (returnReloadAt) {
+                        void forageStorage.getWriterLockState().then((state) => {
+                            if (state === 'active') returnReloadAt = 0
+                        }).catch(() => {})
+                    }
                 } else if (result === 'retry') {
                     // A rebase requeued the changes; a conflict that never
                     // settles must surface instead of re-downloading forever.
@@ -1664,6 +1759,11 @@ export async function saveDb() {
                 }
             } catch (error) {
                 recordSample('error')
+                if (unconfirmedAttempt) {
+                    unconfirmedAttempt.patcher.restore(unconfirmedAttempt.snapshot)
+                    unconfirmedAttempt = null
+                }
+                lastAttemptTimedOut = isRequestTimeout(error)
                 requeueTrackedChanges(toSave)
                 if (error instanceof SaveRejectedError) {
                     // Deterministic rejection: the generic backoff below would
@@ -1708,11 +1808,16 @@ export async function saveDb() {
     // A save attempt started after the caller's changes, and it succeeded.
     // triggerSave alone cannot promise that: it hands back a save already in
     // flight (which may predate the changes) and swallows failures.
+    // An attempt that got no answer in time ends the wait at once: the link
+    // is probably down, and every further attempt would wait out its own
+    // deadlines (minutes for a full write). The changes stay queued, and the
+    // callers report the save as failed.
     flushSavesImpl = async () => {
         await tick()
         for (let attempt = 0; attempt < 6; attempt++) {
             if (saveInFlight) {
                 await saveInFlight
+                if (lastAttemptTimedOut) return false
                 continue
             }
             if (gotChannel) return false // this tab no longer saves
@@ -1720,6 +1825,7 @@ export async function saveDb() {
             await triggerSave()
             if (saveSeq === before) return true // nothing was tracked
             if (lastSavedSeq === saveSeq) return true
+            if (lastAttemptTimedOut) return false
         }
         return false
     }
@@ -2006,7 +2112,8 @@ async function fetchWithProxy(url: string, arg: GlobalFetchArgs): Promise<Global
 
         const body = arg.body instanceof URLSearchParams ? arg.body.toString() : JSON.stringify(arg.body);
 
-        const response = await fetch(furl, { body, headers, method: arg.method ?? "POST", signal: arg.abortSignal });
+        // no-store: all targets share the /proxy2 URL (see fetchViaProxy2).
+        const response = await fetch(furl, { body, headers, method: arg.method ?? "POST", signal: arg.abortSignal, cache: 'no-store' });
         const isSuccess = response.ok && response.status >= 200 && response.status < 300;
 
         if (arg.rawResponse) {
@@ -2815,7 +2922,7 @@ async function fetchNativeRaw(url: string, arg: FetchNativeArgs, hooks?: {
 
 const defaultProxyJobHeartbeatSec = 15
 
-async function fetchViaProxy2(
+export async function fetchViaProxy2(
     url: string,
     headers: Record<string, string>,
     realBody: Uint8Array | undefined,
@@ -2834,11 +2941,14 @@ async function fetchViaProxy2(
         proxyHeaders["Content-Type"] = headers["Content-Type"] ?? headers["content-type"] ?? "application/json"
     }
 
+    // Every target shares the one /proxy2 URL (the real one is in risu-url), so
+    // a cached GET response would be served for a different target.
     const r = await fetch(`/proxy2`, {
         body: realBody as any,
         headers: proxyHeaders,
         method: arg.method,
-        signal: arg.signal
+        signal: arg.signal,
+        cache: 'no-store',
     })
 
     return new Response(r.body, {

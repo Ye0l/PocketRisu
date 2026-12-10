@@ -27,6 +27,7 @@
         userIcon,
         loadPages,
         userIconPortrait,
+        progressive = false,
         hasNewUnreadMessage = $bindable(false)
     }:{
         messages: Message[]
@@ -39,6 +40,12 @@
         userIcon: string
         loadPages: number
         userIconPortrait?: boolean
+        /**
+         * Mount new messages a few per frame instead of all at once, and skip
+         * rendering work for messages far outside the view. Messages are never
+         * unmounted for it, so what scripts did to them stays.
+         */
+        progressive?: boolean
         hasNewUnreadMessage?: boolean
     } = $props();
 
@@ -59,6 +66,166 @@
         }) => void
     }
     let mountInstances: Map<number, ChatInstance> = new Map();
+    let mountElements: Map<number, HTMLDivElement> = new Map();
+
+    // ─── Progressive rendering ──────────────────────────────────────────────
+    // Mounting a message runs its whole display pipeline (scripts, markdown,
+    // assets). Loading a page of older messages did all of them in one task,
+    // which stalls scrolling; with `progressive` they are spread over frames,
+    // newest first. Older messages are added above the view, which does not
+    // move it in this bottom-anchored list.
+    // A mount's own time is only part of its cost: its display pipeline and
+    // the style and layout for its DOM follow in the same task. So besides
+    // the time budget, a frame takes at most a couple of new messages.
+    const MOUNT_BUDGET_MS = 6
+    const MOUNTS_PER_FRAME = 2
+    let pendingFrame = 0
+
+    // Nothing is added while the chat is being scrolled (a finger on it, or
+    // a fling still moving it): content inserted above the view mid-fling can
+    // knock the fling off course on mobile, and the work would compete with
+    // scrolling frames. Pending messages mount once it has come to rest.
+    const SCROLL_IDLE_MS = 150
+    let lastScrollAt = 0
+    let touchActive = false
+    let scrollWatchTarget: HTMLElement | null = null
+
+    const onWatchedScroll = () => { lastScrollAt = performance.now() }
+    const onTouchStart = () => { touchActive = true }
+    const onTouchEnd = () => { touchActive = false; lastScrollAt = performance.now() }
+
+    function scrollBusy() {
+        return touchActive || performance.now() - lastScrollAt < SCROLL_IDLE_MS
+    }
+
+    function setScrollWatching(on: boolean) {
+        const target = on ? chatBody?.parentElement ?? null : null
+        if(target === scrollWatchTarget){
+            return
+        }
+        if(scrollWatchTarget){
+            scrollWatchTarget.removeEventListener('scroll', onWatchedScroll)
+            scrollWatchTarget.removeEventListener('touchstart', onTouchStart)
+            scrollWatchTarget.removeEventListener('touchend', onTouchEnd)
+            scrollWatchTarget.removeEventListener('touchcancel', onTouchEnd)
+        }
+        scrollWatchTarget = target
+        touchActive = false
+        if(target){
+            target.addEventListener('scroll', onWatchedScroll, { passive: true })
+            target.addEventListener('touchstart', onTouchStart, { passive: true })
+            target.addEventListener('touchend', onTouchEnd, { passive: true })
+            target.addEventListener('touchcancel', onTouchEnd, { passive: true })
+        }
+    }
+
+    function schedulePendingMounts() {
+        if(pendingFrame){
+            return
+        }
+        pendingFrame = requestAnimationFrame(() => {
+            pendingFrame = 0
+            if(scrollBusy()){
+                // Check again next frame without walking the messages.
+                schedulePendingMounts()
+                return
+            }
+            updateChatBody()
+        })
+    }
+
+    // Hashing every loaded message's text on each pass adds up while pending
+    // messages mount over many frames; the text hash is kept per string.
+    const dataHashCache = new Map<string, number>()
+
+    function dataHashOf(data: string) {
+        let hash = dataHashCache.get(data)
+        if(hash === undefined){
+            if(dataHashCache.size > 5000){
+                dataHashCache.clear()
+            }
+            hash = hashCode(data)
+            dataHashCache.set(data, hash)
+        }
+        return hash
+    }
+
+    // Messages far outside the view get `content-visibility: auto`, so the
+    // browser skips their style, layout and paint work, keeping the size they
+    // last rendered at. Near the view it is removed again: its paint
+    // containment would clip content that spills out of a message (an image
+    // enlarged on hover) and would anchor `position: fixed` inside it.
+    // Find-in-page still reaches skipped messages.
+    // Only a message that has finished rendering is skipped: one mounted far
+    // away (an older page) is still parsing and loading images, and while
+    // skipped those would not change its size, so the growth would land
+    // once it scrolls into view and push what the user is reading.
+    const SETTLE_MS = 1000
+    let farObserver: IntersectionObserver | null = null
+    const farElements = new Set<HTMLElement>()
+
+    function hasSettled(el: HTMLElement) {
+        if(performance.now() - Number(el.dataset.mountedAt ?? 0) < SETTLE_MS){
+            return false
+        }
+        for(const img of el.querySelectorAll('img')){
+            if(!img.complete){
+                return false
+            }
+        }
+        return true
+    }
+
+    function skipWhenSettled(el: HTMLElement) {
+        if(!farElements.has(el) || !el.isConnected || !farObserver){
+            return
+        }
+        if(!hasSettled(el)){
+            setTimeout(() => skipWhenSettled(el), SETTLE_MS)
+            return
+        }
+        const height = el.getBoundingClientRect().height
+        if(height > 0){
+            el.style.containIntrinsicSize = `auto ${height}px`
+            el.style.contentVisibility = 'auto'
+        }
+    }
+
+    function onFarChange(entries: IntersectionObserverEntry[]) {
+        for(const entry of entries){
+            const el = entry.target as HTMLElement
+            if(entry.isIntersecting){
+                farElements.delete(el)
+                el.style.contentVisibility = ''
+                el.style.containIntrinsicSize = ''
+            }
+            else{
+                farElements.add(el)
+                skipWhenSettled(el)
+            }
+        }
+    }
+
+    function setFarObserving(on: boolean) {
+        if(on && !farObserver && chatBody?.parentElement){
+            farObserver = new IntersectionObserver(onFarChange, {
+                root: chatBody.parentElement,
+                rootMargin: '150% 0px',
+            })
+            for(const el of mountElements.values()){
+                farObserver.observe(el)
+            }
+        }
+        else if(!on && farObserver){
+            farObserver.disconnect()
+            farObserver = null
+            farElements.clear()
+            for(const el of mountElements.values()){
+                el.style.contentVisibility = ''
+                el.style.containIntrinsicSize = ''
+            }
+        }
+    }
 
     //Non-cryptographic hash function to generate a unique hash for each message
     function hashCode(str:string):number {
@@ -92,6 +259,13 @@
         if(!chatBody){
             return
         }
+
+        setFarObserving(progressive)
+        setScrollWatching(progressive)
+        const busy = progressive && scrollBusy()
+        const passStart = performance.now()
+        let mountedThisPass = 0
+        let deferred = false
 
         let nextHash = 0;
         let currentHashes: Set<number> = new Set();
@@ -137,14 +311,22 @@
             const reloadPointer = reloadPointerMap[i] ?? 0;
             const isRerollTarget = i === lastRealCharIdx;
             const activeStreamingMessage = i === activeStreamingIndex && message.role === 'char';
-            const hashMessageData = activeStreamingMessage ? '' : message.data;
-            let hashd = hashMessageData + (message.chatId ?? '') + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
+            const hashMessageData = activeStreamingMessage ? 0 : dataHashOf(message.data);
+            let hashd = hashMessageData + '|' + (message.chatId ?? '') + '|' + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
             const currentHash = hashCode(hashd);
+            if(!hashes.has(currentHash) && progressive && (busy || (mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)))){
+                // Scrolling, or out of time for this frame: the rest mounts
+                // on the next ones.
+                deferred = true
+                continue
+            }
             currentHashes.add(currentHash);
             if(!hashes.has(currentHash)){
+                mountedThisPass++
                 const b = document.createElement('div');
                 b.setAttribute('x-hashed', currentHash.toString());
                 b.classList.add('chat-message-container');
+                b.dataset.mountedAt = String(performance.now());
                 const inst = mount(Chat, {
                     target: b,
                     props: {
@@ -170,7 +352,9 @@
 
                 })
                 mountInstances.set(currentHash, inst);
-                const nextElement = nextHash === 0 ? null : chatBody.querySelector(`[x-hashed="${nextHash}"]`);
+                mountElements.set(currentHash, b);
+                farObserver?.observe(b);
+                const nextElement = nextHash === 0 ? null : mountElements.get(nextHash);
                 if(nextElement){
                     chatBody.insertBefore(b, nextElement?.nextSibling);
                 }
@@ -201,22 +385,38 @@
                 unmount(inst);
                 mountInstances.delete(hash);
             }
-            const element = chatBody.querySelector(`[x-hashed="${hash}"]`);
+            const element = mountElements.get(hash);
             if(element){
-                chatBody.removeChild(element);
+                farObserver?.unobserve(element);
+                farElements.delete(element);
+                element.remove();
             }
+            mountElements.delete(hash);
         });
 
         hashes = currentHashes;
+
+        if(deferred){
+            schedulePendingMounts()
+        }
     };
 
     onDestroy(() => {
         console.log('Unmounting Chats');
+        if(pendingFrame){
+            cancelAnimationFrame(pendingFrame);
+            pendingFrame = 0;
+        }
+        farObserver?.disconnect();
+        farObserver = null;
+        farElements.clear();
+        setScrollWatching(false);
         hashes.clear();
         mountInstances.forEach((inst) => {
             unmount(inst);
         });
         mountInstances.clear();
+        mountElements.clear();
     })
 
     function checkIfAtBottom() {

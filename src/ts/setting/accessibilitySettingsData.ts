@@ -213,6 +213,14 @@ export const accessibilitySettingsItems: SettingItem[] = [
         }
     },
     {
+        id: 'acc.chatProgressiveRender',
+        type: 'check',
+        labelKey: 'chatProgressiveRender',
+        bindKey: 'chatProgressiveRender',
+        helpKey: 'chatProgressiveRender',
+        keywords: ['chat', 'progressive', 'render', 'scroll', 'performance', 'lazy'],
+    },
+    {
         id: 'acc.chatLoadInitialPages',
         type: 'number',
         labelKey: 'chatLoadInitialPages',
@@ -384,6 +392,7 @@ export const accessibilityScrollItems = pick([
     'acc.alwaysScrollToNewMessage',
     'acc.newMessageButtonStyle',
     'acc.nodeOnlyScrollButtonType',
+    'acc.chatProgressiveRender',
     'acc.chatLoadInitialPages',
     'acc.chatLoadAdditionalPages',
 ]);

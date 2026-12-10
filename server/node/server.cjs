@@ -215,6 +215,11 @@ function getSnapshotLimits() {
 // first, and that flush can take a new snapshot and trim the oldest one —
 // which may be the very snapshot being restored.
 let restoringSnapshotKey = null;
+// Snapshot taken right before a backup import replaces the database, kept
+// until the import is done: the plugin-storage split near its end forces
+// another snapshot, and with a small count or byte limit that trim dropped
+// the only copy from before the import.
+let preImportSnapshotKey = null;
 
 function trimSnapshotsToLimits() {
     const { maxCount, maxBytes } = getSnapshotLimits();
@@ -238,7 +243,7 @@ function trimSnapshotsToLimits() {
         const isFirst = i === 0;
         const fitsByCount = i < maxCount;
         const fitsByBytes = runningBytes + e.size <= maxBytes;
-        if (e.key === restoringSnapshotKey) continue;
+        if (e.key === restoringSnapshotKey || e.key === preImportSnapshotKey) continue;
         if (isFirst || (fitsByCount && fitsByBytes)) {
             runningBytes += e.size;
         } else {
@@ -306,6 +311,9 @@ function snapshotUsage() {
     return { count: keys.length, bytes, logicalBytes };
 }
 
+// Last snapshot number handed out by this process (see the stamp below).
+let lastSnapshotStamp = 0;
+
 // `force` skips the cooldown — used before one-way migrations, where a
 // snapshot of the pre-migration blob is the only rollback path.
 function createBackupAndRotate({ force = false } = {}) {
@@ -323,16 +331,36 @@ function createBackupAndRotate({ force = false } = {}) {
         return;
     }
 
-    const backupKey = `${DB_BACKUP_PREFIX}${(now / 100).toFixed()}.bin`;
+    // Keys have 100 ms resolution, and a new snapshot must sort newest (trim
+    // keeps the newest). Two snapshots inside one step (the forced one before
+    // a backup import, then the one the plugin-storage split forces right after
+    // it) shared a key, so the second overwrote the only pre-import copy; and a
+    // number below one already handed out would be trimmed at once. Count up
+    // from the last one, skipping keys left from before a restart. The key
+    // stays digits. The first time, start above the existing snapshots: a
+    // clock set back (a board without a clock booting before time sync) would
+    // otherwise give the new one the oldest number.
+    if (lastSnapshotStamp === 0) {
+        for (const key of listSnapshotKeys()) {
+            const existing = Number(key.slice(DB_BACKUP_PREFIX.length, -4));
+            if (Number.isFinite(existing) && existing > lastSnapshotStamp) lastSnapshotStamp = existing;
+        }
+    }
+    let stamp = Math.max(Number((now / 100).toFixed()), lastSnapshotStamp + 1);
+    let backupKey = '';
     // Blob + plugin rows land atomically so a snapshot never exists half-made.
     sqliteDb.transaction(() => {
+        while (kvSize(`${DB_BACKUP_PREFIX}${stamp}.bin`) !== null) stamp++;
+        backupKey = `${DB_BACKUP_PREFIX}${stamp}.bin`;
         kvCopyValue('database/database.bin', backupKey);
         pluginStorage.snapshotTo(snapshotPluginId(backupKey));
     })();
+    lastSnapshotStamp = stamp;
     // Advance the cooldown only once the snapshot is committed: a throw above
     // must not suppress the next attempt for the whole interval.
     lastBackupTime = now;
     trimSnapshotsToLimits();
+    return backupKey;
 }
 
 // The flush that took the persist timer, while it is still writing.
@@ -1525,6 +1553,11 @@ const inlayMigrationMarker = path.join(inlayDir, '.migrated_to_fs')
 const hexRegex = /^[0-9a-fA-F]+$/;
 const BACKUP_IMPORT_MAX_BYTES = Number(process.env.RISU_BACKUP_IMPORT_MAX_BYTES ?? '0');
 const BACKUP_ENTRY_NAME_MAX_BYTES = 1024;
+// Backup uploads are cut off once the client has sent nothing for this long
+// (upload-stall.cjs).
+const BACKUP_UPLOAD_STALL_MS = Number(process.env.POCKETRISU_BACKUP_UPLOAD_STALL_MS) || 2 * 60 * 1000;
+const { watchUploadStall: watchUploadStallFor } = require('./upload-stall.cjs');
+const watchUploadStall = (req) => watchUploadStallFor(req, BACKUP_UPLOAD_STALL_MS);
 // Minimum free disk space headroom multiplier: require 2× the backup size to be free
 const BACKUP_DISK_HEADROOM = 2;
 // Heartbeat interval for NDJSON import progress stream. 5 s by default —
@@ -2143,9 +2176,48 @@ async function checkDiskSpace(requiredBytes) {
 // not kick a PC mid-session); ownership moves on the first WRITE from a
 // freshly-booted session, and only stale sessions get 423.
 const { createSessionLock } = require('./session-lock.cjs');
-const sessionLock = createSessionLock();
+// The holder is stored so a restart keeps it (session-lock.cjs). A config/
+// key: backups neither export nor replace it.
+const SESSION_LOCK_KEY = 'config/session-lock';
+function readStoredSessionHolder() {
+    try {
+        const raw = kvGet(SESSION_LOCK_KEY);
+        return raw ? JSON.parse(Buffer.from(raw).toString('utf-8')) : null;
+    } catch {
+        return null;
+    }
+}
+const sessionLock = createSessionLock({
+    initialActive: readStoredSessionHolder(),
+    onActiveChange: (holder) => {
+        try {
+            kvSet(SESSION_LOCK_KEY, Buffer.from(JSON.stringify(holder), 'utf-8'));
+        } catch (error) {
+            console.warn('[Session] Could not store the write lock holder:', error?.message);
+        }
+    },
+});
+const SESSION_WRITE_MAX_MS = process.env.POCKETRISU_SESSION_WRITE_MAX_MS
+    ? Number(process.env.POCKETRISU_SESSION_WRITE_MAX_MS)
+    : 5 * 60 * 1000;
+// Below the client's 30 s request timeout, so the page gets an answer.
+const SESSION_IDLE_WAIT_MS = 10 * 1000;
 
-function checkActiveSession(req, res, { allowDuringAccountImport = false } = {}) {
+// Waits until no accepted write is under way, then runs onIdle in that same
+// synchronous step: another request can start a write between a waiter's
+// wake-up and the code after its await. Returns false without running
+// onIdle if the wait takes longer than SESSION_IDLE_WAIT_MS.
+async function whenSessionWritesIdle(onIdle) {
+    const deadline = Date.now() + SESSION_IDLE_WAIT_MS;
+    while (!sessionLock.isIdle()) {
+        const left = deadline - Date.now();
+        if (left <= 0 || !await sessionLock.whenIdle(left)) return false;
+    }
+    onIdle();
+    return true;
+}
+
+function checkActiveSession(req, res, { allowDuringAccountImport = false, changesData = true, replacesData = false } = {}) {
     // A started RisuAI account import will replace all data: nothing may
     // write until it ends. Its own routes work from any open import screen.
     if (risuAccountImport.isBlocking()) {
@@ -2162,7 +2234,51 @@ function checkActiveSession(req, res, { allowDuringAccountImport = false } = {})
     if (result.tookOver) {
         console.log('[Session] Write lock taken over by a freshly-booted session')
     }
-    if (result.ok) return true
+    if (result.ok) {
+        // Under way until the route answers, which it does once its write is
+        // applied (session-lock.cjs writeStarted). That answer comes with
+        // 'prefinish' even when the client has gone; 'close' fires as soon as
+        // the connection drops, while the route goes on writing. Routes that
+        // leave the data as it was (a backup copy, compacting the database)
+        // can run for minutes and a page booting meanwhile reads the same
+        // data, so they are not counted.
+        if (!changesData) return true
+        sessionLock.writeStarted()
+        // 'running' → 'released' (by the cap) → 'ended'
+        let state = 'running'
+        const end = () => {
+            if (state === 'ended') return
+            clearTimeout(cap)
+            // Pages booted after the cap let them through read the data
+            // without this write: none of them may save over it now.
+            if (state === 'released') sessionLock.revokeAll()
+            else sessionLock.writeEnded()
+            state = 'ended'
+        }
+        res.once('prefinish', end)
+        // A route that fails after its answer started never answers in full;
+        // the error middleware ends it then.
+        res.locals.endSessionWrite = end
+        // A write still running after SESSION_WRITE_MAX_MS must not hold every
+        // page boot back. Whatever it has put in the storage queue lands
+        // first; whatever it does later is covered by end(). Backup imports
+        // (replacesData) replace the data outside that queue, so a release
+        // would let pages boot fresh and save right before the import
+        // overwrites them: those keep counting until they end, and cut off a
+        // stalled upload themselves (watchUploadStall).
+        let cap = null
+        if (!replacesData) {
+            cap = setTimeout(() => {
+                queueStorageOperation(async () => {}).then(() => {
+                    if (state !== 'running') return
+                    state = 'released'
+                    sessionLock.writeEnded()
+                })
+            }, SESSION_WRITE_MAX_MS)
+            cap.unref()
+        }
+        return true
+    }
     res.status(423).json({ error: 'Session deactivated' })
     return false
 }
@@ -2198,7 +2314,7 @@ function normalizeFilePathHeader(value) {
 }
 
 function isHex(str) {
-    return hexRegex.test(str.toUpperCase().trim()) || str === '__password';
+    return hexRegex.test(str.toUpperCase().trim());
 }
 
 async function hashJSON(json){
@@ -2941,7 +3057,16 @@ async function assertBackupDatabaseDecodable(raw) {
 
 // ─── Shared backup import logic ─────────────────────────────────────────────
 // Accepts any async iterable of Buffer chunks (HTTP request body, file stream, etc.)
-async function importBackupFromSource(dataSource, { maxBytes = 0, totalBytes = 0, onProgress = null } = {}) {
+async function importBackupFromSource(dataSource, options) {
+    try {
+        return await importBackupFromSourceUnguarded(dataSource, options);
+    } finally {
+        // However the import ended, the pre-import snapshot rotates normally again.
+        preImportSnapshotKey = null;
+    }
+}
+
+async function importBackupFromSourceUnguarded(dataSource, { maxBytes = 0, totalBytes = 0, onProgress = null } = {}) {
     const BATCH_SIZE = 5000;
     // Defer Buffer.concat until enough bytes for the next entry are buffered.
     // Concatenating on every chunk arrival is O(n²) when a single entry (e.g.
@@ -3028,7 +3153,7 @@ async function importBackupFromSource(dataSource, { maxBytes = 0, totalBytes = 0
     // Always snapshot the live database right before it is replaced. The
     // default cooldown could skip this when an autosave snapshot landed
     // within the last few minutes, leaving no pre-import copy to restore.
-    createBackupAndRotate({ force: true });
+    preImportSnapshotKey = createBackupAndRotate({ force: true }) ?? null;
 
     sqliteDb.pragma('synchronous = OFF');
 
@@ -3478,7 +3603,16 @@ const reverseProxyFunc = async (req, res, next) => {
         head.delete('content-security-policy');
         head.delete('content-security-policy-report-only');
         head.delete('clear-site-data');
-        head.delete('Cache-Control');
+        // Targets picked by the risu-url header all share the /proxy(2) URL, so
+        // no cache (browser or CDN) may store a relay response for reuse, and
+        // upstream cache headers (Expires, CDN-only ones) must not override that.
+        head.set('Cache-Control', 'private, no-store');
+        head.delete('Expires');
+        head.delete('CDN-Cache-Control');
+        head.delete('Cloudflare-CDN-Cache-Control');
+        head.delete('Surrogate-Control');
+        head.delete('Edge-Control');
+        head.delete('X-Accel-Expires');
         head.delete('Content-Encoding');
         // Node's fetch already decompressed the body, so the upstream
         // (compressed) Content-Length no longer matches and would truncate the
@@ -3571,7 +3705,16 @@ const reverseProxyFunc_get = async (req, res, next) => {
         head.delete('content-security-policy');
         head.delete('content-security-policy-report-only');
         head.delete('clear-site-data');
-        head.delete('Cache-Control');
+        // Targets picked by the risu-url header all share the /proxy(2) URL, so
+        // no cache (browser or CDN) may store a relay response for reuse, and
+        // upstream cache headers (Expires, CDN-only ones) must not override that.
+        head.set('Cache-Control', 'private, no-store');
+        head.delete('Expires');
+        head.delete('CDN-Cache-Control');
+        head.delete('Cloudflare-CDN-Cache-Control');
+        head.delete('Surrogate-Control');
+        head.delete('Edge-Control');
+        head.delete('X-Accel-Expires');
         head.delete('Content-Encoding');
         // Node's fetch already decompressed the body, so the upstream
         // (compressed) Content-Length no longer matches and would truncate the
@@ -3683,24 +3826,22 @@ async function hubProxyFunc(req, res) {
     ];
 
     try {
-        let externalURL = '';
-
-        const pathHeader = req.headers['x-risu-node-path'];
-        if (pathHeader) {
-            const decodedPath = decodeURIComponent(pathHeader);
-            externalURL = decodedPath;
-        } else {
-            const pathAndQuery = req.originalUrl.replace(/^\/hub-proxy/, '');
-            externalURL = hubURL + pathAndQuery;
+        const hubOrigin = new URL(hubURL).origin;
+        const pathAndQuery = req.originalUrl.replace(/^\/hub-proxy/, '');
+        const externalURL = new URL(hubURL + pathAndQuery);
+        if (externalURL.origin !== hubOrigin) {
+            res.status(400).send({ error: 'Invalid hub path' });
+            return;
         }
-        
+
         const headersToSend = { ...req.headers };
         delete headersToSend.host;
         delete headersToSend.connection;
         delete headersToSend['content-length'];
         delete headersToSend['x-risu-node-path'];
+        delete headersToSend['risu-auth'];
+        delete headersToSend.cookie;
 
-        const hubOrigin = new URL(hubURL).origin;
         headersToSend.origin = hubOrigin;
 
         //if Authorization header is "Server-Auth, set the token to be Server-Auth
@@ -3733,7 +3874,12 @@ async function hubProxyFunc(req, res) {
         res.status(response.status);
 
         if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
-            const redirectUrl = response.headers.get('location');
+            const redirectUrl = new URL(response.headers.get('location'), externalURL);
+            if (redirectUrl.origin !== hubOrigin) {
+                res.removeHeader('location');
+                res.status(502).send({ error: 'Hub redirected to a different origin' });
+                return;
+            }
             const newHeaders = { ...headersToSend };
             const redirectResponse = await fetch(redirectUrl, {
                 method: req.method,
@@ -3921,6 +4067,38 @@ app.get('/api/session/lock-status', async (req, res) => {
     res.json({ state: risuAccountImport.isBlocking() ? 'stale' : sessionLock.peek(typeof id === 'string' ? id : '') })
 })
 
+// "Keep using this tab" from the deactivated dialog: hands the write lock to
+// the id the tab boots with after its reload (session-lock.cjs claim()).
+app.post('/api/session/claim', async (req, res) => {
+    if (!await checkAuth(req, res)) return
+    if (risuAccountImport.isBlocking()) {
+        res.status(423).json({ error: 'A RisuAI account import is in progress', code: 'ACCOUNT_IMPORT_ACTIVE' })
+        return
+    }
+    const id = req.headers['x-session-id']
+    if (typeof id !== 'string' || id === '') {
+        res.status(400).json({ error: 'Missing session id' })
+        return
+    }
+    if (!sessionLock.claim(id)) {
+        res.status(409).json({ error: 'Session id already in use' })
+        return
+    }
+    // Writes accepted before the claim may still be under way. Answer once
+    // they have landed, so the reload that follows reads them instead of a
+    // copy it would later save over them: it boots as the holder, so no
+    // stale check would stop it. If they take too long, refuse and give the
+    // lock back; the client then keeps its old id and that page stays stale.
+    if (!await whenSessionWritesIdle(() => {})) {
+        sessionLock.unclaim(id)
+        res.status(503).json({ error: 'Earlier writes are still in progress' })
+        return
+    }
+    await queueStorageOperation(async () => {})
+    console.log('[Session] Write lock claimed by user request')
+    res.json({ ok: true })
+})
+
 // ── Session cookie issuance (F-0) ──────────────────────────────────────────
 // Called once after JWT auth succeeds. Issues a long-lived cookie so that
 // <img src="/api/asset/..."> requests can be authenticated without JS.
@@ -3928,8 +4106,11 @@ app.post('/api/session', async (req, res) => {
     if (!await checkAuth(req, res)) return
     const clientSessionId = req.headers['x-session-id']
     if (typeof clientSessionId === 'string') {
-        // Registers the boot; takes the lock only if nobody holds it.
-        sessionLock.register(clientSessionId)
+        // Registers the boot; takes the lock only if nobody holds it. The
+        // page reads its data after this answer, so writes still under way
+        // land first; if they take too long, the boot counts as stale.
+        const register = () => sessionLock.register(clientSessionId)
+        if (!await whenSessionWritesIdle(register)) sessionLock.register(clientSessionId, true)
         console.log('[Session] Session boot registered')
     }
     const token = nodeCrypto.randomBytes(32).toString('hex')
@@ -5628,7 +5809,7 @@ app.post('/api/backup/import/prepare', async (req, res, next) => {
 
 app.post('/api/backup/import', async (req, res, next) => {
     if(!await checkAuth(req, res)){ return; }
-    if (!checkActiveSession(req, res)) return;
+    if (!checkActiveSession(req, res, { replacesData: true })) return;
 
     if (importInProgress) {
         res.status(409).json({ error: 'Another import is already in progress' });
@@ -5652,6 +5833,7 @@ app.post('/api/backup/import', async (req, res, next) => {
     // and bounce the request back to the client as 502 Bad Gateway.
     const wantsNdjson = String(req.headers['accept'] ?? '').includes('application/x-ndjson');
     let heartbeatTimer = null;
+    const stall = watchUploadStall(req);
 
     try {
         const contentType = String(req.headers['content-type'] ?? '');
@@ -5685,6 +5867,7 @@ app.post('/api/backup/import', async (req, res, next) => {
                 maxBytes: BACKUP_IMPORT_MAX_BYTES,
                 totalBytes,
                 onProgress: (received, total) => {
+                    stall.received();
                     const now = Date.now();
                     if (now - lastProgressWrite < 200) return;
                     lastProgressWrite = now;
@@ -5700,7 +5883,7 @@ app.post('/api/backup/import', async (req, res, next) => {
             }) + '\n');
             res.end();
         } else {
-            const result = await importBackupFromSource(req, { maxBytes: BACKUP_IMPORT_MAX_BYTES });
+            const result = await importBackupFromSource(req, { maxBytes: BACKUP_IMPORT_MAX_BYTES, onProgress: stall.received });
             res.json({
                 ok: true,
                 assetsRestored: result.assetsRestored,
@@ -5719,6 +5902,7 @@ app.post('/api/backup/import', async (req, res, next) => {
         }
     } finally {
         if (heartbeatTimer) clearInterval(heartbeatTimer);
+        stall.stop();
         importInProgress = false;
         if (httpServer && prevRequestTimeout !== undefined) {
             httpServer.requestTimeout = prevRequestTimeout;
@@ -5848,7 +6032,7 @@ app.post('/api/risu-account/apply', async (req, res, next) => {
 // Save current data as a .bin backup file on the server
 app.post('/api/backup/server/save', async (req, res, next) => {
     if (!await checkAuth(req, res)) { return; }
-    if (!checkActiveSession(req, res)) return;
+    if (!checkActiveSession(req, res, { changesData: false })) return;
     try {
         await flushPendingDb();
 
@@ -6006,7 +6190,7 @@ app.get('/api/backup/server/list', async (req, res, next) => {
 // Restore from a server backup file
 app.post('/api/backup/server/restore', async (req, res, next) => {
     if (!await checkAuth(req, res)) { return; }
-    if (!checkActiveSession(req, res)) return;
+    if (!checkActiveSession(req, res, { replacesData: true })) return;
 
     if (importInProgress) {
         res.status(409).json({ error: 'Another import is already in progress' });
@@ -6693,7 +6877,7 @@ app.post('/api/migrate/save-folder/execute', async (req, res, next) => {
 
 app.post('/api/migrate/save-folder/upload', async (req, res, next) => {
     if (!await checkAuth(req, res)) return;
-    if (!checkActiveSession(req, res)) return;
+    if (!checkActiveSession(req, res, { replacesData: true })) return;
     if (importInProgress) {
         res.status(409).json({ error: 'Another import is already in progress' });
         return;
@@ -6706,11 +6890,13 @@ app.post('/api/migrate/save-folder/upload', async (req, res, next) => {
     const httpServer = req.socket.server;
     const prevRequestTimeout = httpServer?.requestTimeout;
     if (httpServer) httpServer.requestTimeout = 0;
+    const stall = watchUploadStall(req);
 
     try {
         const chunks = [];
         let totalSize = 0;
         for await (const chunk of req) {
+            stall.received();
             totalSize += chunk.length;
             if (BACKUP_IMPORT_MAX_BYTES > 0 && totalSize > BACKUP_IMPORT_MAX_BYTES) {
                 res.status(413).json({ error: 'Zip file exceeds max allowed size' });
@@ -6750,6 +6936,7 @@ app.post('/api/migrate/save-folder/upload', async (req, res, next) => {
     } catch (error) {
         res.status(400).json({ error: error.message || 'Import failed' });
     } finally {
+        stall.stop();
         importInProgress = false;
         if (httpServer && prevRequestTimeout !== undefined) {
             httpServer.requestTimeout = prevRequestTimeout;
@@ -7184,17 +7371,34 @@ function jsonLength(value) {
 // chat messages. Mirrors INLAY_REF_REGEX in src/ts/process/files/inlays.ts.
 const INLAY_REF_RE = /\{\{(?:inlay|inlayed|inlayeddata)::(.+?)\}\}/g;
 
+// Bump when addInlayRefCounts reads more fields: archive index rows counted
+// by an older version are counted again from their payload.
+const INLAY_REFS_VERSION = 2;
+
+// Counts every place a chat keeps an inlay token: each message's text and its
+// other swipes, and the chat's script variables (image-generation triggers
+// store the token there). Mirrors scanLocalInlayReferences in inlays.ts.
 function addInlayRefCounts(refCounts, chats) {
     let messages = 0;
+    const scan = (text) => {
+        if (typeof text !== 'string') return;
+        INLAY_REF_RE.lastIndex = 0;
+        let m;
+        while ((m = INLAY_REF_RE.exec(text)) !== null) {
+            refCounts[m[1]] = (refCounts[m[1]] ?? 0) + 1;
+        }
+    };
     for (const chat of Array.isArray(chats) ? chats : []) {
+        if (chat?.scriptstate && typeof chat.scriptstate === 'object') {
+            for (const value of Object.values(chat.scriptstate)) scan(value);
+        }
         if (!Array.isArray(chat?.message)) continue;
         for (const msg of chat.message) {
             if (typeof msg?.data !== 'string') continue;
             messages++;
-            INLAY_REF_RE.lastIndex = 0;
-            let m;
-            while ((m = INLAY_REF_RE.exec(msg.data)) !== null) {
-                refCounts[m[1]] = (refCounts[m[1]] ?? 0) + 1;
+            scan(msg.data);
+            if (Array.isArray(msg.swipes)) {
+                for (const swipe of msg.swipes) scan(swipe);
             }
         }
     }
@@ -7224,11 +7428,26 @@ app.get('/api/inlays/references', async (req, res, next) => {
             let archived = 0;
             for (const meta of listArchiveMetas()) {
                 archived++;
-                const refs = meta.inlayRefs;
+                let refs = meta.inlayRefs;
                 // Fail closed: an index row without inlay counts cannot vouch
                 // for its chats, and skipping it would under-count.
                 if (!refs || typeof refs !== 'object') {
                     throw new Error(`archive index lacks inlay references: ${archiveRowId(meta.chaId, meta.archivedAt)}`);
+                }
+                if (meta.inlayRefsVersion !== INLAY_REFS_VERSION) {
+                    // Counted by an older scanner that missed swipes and script
+                    // variables: count again from the payload, once. An
+                    // unreadable payload keeps its old counts, as before.
+                    try {
+                        const decoded = await decodeArchivePayload(meta.chaId, meta.archivedAt);
+                        if (decoded) {
+                            refs = Object.create(null);
+                            addInlayRefCounts(refs, decoded.payload.character.chats);
+                            kvSet(archiveMetaKey(meta.chaId, meta.archivedAt), Buffer.from(JSON.stringify({ ...meta, inlayRefs: refs, inlayRefsVersion: INLAY_REFS_VERSION }), 'utf-8'));
+                        }
+                    } catch (err) {
+                        logger.warn(`[Inlay] archive ${archiveRowId(meta.chaId, meta.archivedAt)} kept its old inlay counts: ${err?.message || err}`);
+                    }
                 }
                 for (const [id, count] of Object.entries(refs)) {
                     if (typeof count === 'number' && count > 0) refCounts[id] = (refCounts[id] ?? 0) + count;
@@ -7305,6 +7524,7 @@ async function writeArchiveRow(db, chaId, { acceptLostChats = false } = {}) {
         assetRefs: Array.from(buildUncleanableSet({ characters: [full] })),
         // Inlay references of the archived chats, for /api/inlays/references.
         inlayRefs: (() => { const counts = Object.create(null); addInlayRefCounts(counts, fullChats); return counts; })(),
+        inlayRefsVersion: INLAY_REFS_VERSION,
     };
     kvSet(archiveMetaKey(chaId, archivedAt), Buffer.from(JSON.stringify(meta), 'utf-8'));
     logger.info(`[Archive] deactivated ${chaId}@${archivedAt} (${encoded.length} bytes, ${meta.chatCount} chats, ${meta.assetRefs.length} asset refs)`);
@@ -8321,7 +8541,7 @@ app.post('/api/db/assets/auto-sweep', async (req, res, next) => {
 
 app.post('/api/db/optimize', async (req, res, next) => {
     if (!await checkAuth(req, res)) return;
-    if (!checkActiveSession(req, res)) return;
+    if (!checkActiveSession(req, res, { changesData: false })) return;
     try {
         const saveDir = path.join(process.cwd(), 'save');
         const dbFilePath = path.join(saveDir, 'risuai.db');
@@ -8378,7 +8598,7 @@ app.post('/api/db/optimize', async (req, res, next) => {
 
 app.post('/api/db/wal-checkpoint', async (req, res, next) => {
     if (!await checkAuth(req, res)) return;
-    if (!checkActiveSession(req, res)) return;
+    if (!checkActiveSession(req, res, { changesData: false })) return;
     try {
         const saveDir = path.join(process.cwd(), 'save');
         const walFilePath = path.join(saveDir, 'risuai.db-wal');
@@ -9011,6 +9231,10 @@ app.post('/api/self-update', async (req, res) => {
             for (const e of newEntries) {
                 if (skipMove.has(e)) continue;
                 const dest = path.join(appDir, e);
+                // Phase 1 left the keep entries in place, so the rm below would
+                // delete them: an older release shipped an empty backups/ (left by
+                // the build's boot test) and replaced the user's server backups.
+                if (keep.has(e) && existsSync(dest)) continue;
                 await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
                 await moveAcrossVolumes(path.join(sourceDir, e), dest);
                 moved.push(e);
@@ -9313,6 +9537,12 @@ app.post('/api/tunnel/stop', async (req, res) => {
 });
 
 // ─── Express error middleware — must be registered after all routes ─────────
+// A counted write whose route failed is over, even when no answer goes out
+// (checkActiveSession).
+app.use((err, req, res, next) => {
+    res.locals.endSessionWrite?.();
+    next(err);
+});
 app.use(expressErrorMiddleware);
 app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
@@ -9383,8 +9613,10 @@ async function startServer() {
     }
 }
 
-// Graceful shutdown: flush pending patches and checkpoint WAL before exit
-for (const sig of ['SIGTERM', 'SIGINT']) {
+// Graceful shutdown: flush pending patches and checkpoint WAL before exit.
+// SIGHUP comes when the window or terminal closes (Windows console, Termux
+// session); without a listener Node dies on it at once, even under nohup.
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.on(sig, async () => {
         console.log(`[Server] Received ${sig}, flushing pending data...`);
         stopTunnel();

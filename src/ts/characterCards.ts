@@ -24,6 +24,13 @@ const EXTERNAL_HUB_URL = 'https://sv.risuai.xyz';
 const NIGHTLY_HUB_URL = 'https://nightly.sv.risuai.xyz'
 export const hubURL = '/hub-proxy';
 
+export function isTrustedHubOrigin(origin: string) {
+    if (origin === EXTERNAL_HUB_URL || origin === NIGHTLY_HUB_URL || origin === window.location.origin) {
+        return true;
+    }
+    return import.meta.env.DEV && (origin === 'http://127.0.0.1' || origin.startsWith('http://127.0.0.1:'));
+}
+
 export async function importCharacter() {
     try {
         const files = await selectFileByDom(["*"], 'multiple')
@@ -97,7 +104,8 @@ export async function importCharacterProcess<T extends boolean = false>(f:{
         }
         let lorebook:loreBook[] = null
         if(importer.moduleData){
-            const md = await readModule(Buffer.from(importer.moduleData))
+            // Asked once from the card after assets are saved; asking here gets hidden by the asset progress alert
+            const md = await readModule(Buffer.from(importer.moduleData), {confirmLowLevelAccess: false})
             card.data.extensions ??= {}
             card.data.extensions.risuai ??= {}
             card.data.extensions.risuai.triggerscript = md.trigger ?? []
@@ -282,7 +290,7 @@ export async function importCharacterProcess<T extends boolean = false>(f:{
             }
             const metaData:RccCardMetaData = JSON.parse(Buffer.from(parts[4], 'base64').toString('utf-8'))
             if(metaData.usePassword){
-                const password = await alertInput(language.inputCardPassword)
+                const password = await alertInput(language.inputCardPassword, undefined, undefined, { hideText: true })
                 if(!password){
                     return
                 }
@@ -380,6 +388,44 @@ export const getRealmInfo = async (realmPath:string) => {
 
 export const showRealmInfoStore:Writable<null|hubType> = writable(null)
 
+// Returns false when the file type is not importable or the import failed.
+export async function importFileByName(name:string, data:Uint8Array):Promise<boolean> {
+    if(name.endsWith('.charx') || name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.png')){
+        // importCharacterProcess returns the last index even when the user
+        // declines the card, so count the characters instead.
+        const before = getDatabase().characters.length
+        await importCharacterProcess({
+            name: name,
+            data: data
+        })
+        return getDatabase().characters.length > before
+    }
+    if(name.endsWith('.risupreset') || name.endsWith('.risup')){
+        await importPreset({
+            name: name,
+            data: data
+        })
+        openSettings(SettingsRoute.ChatBot)
+        notifySuccess(language.successImport)
+        return true
+    }
+    if(name.endsWith('risum')){
+        // View, not copy: asset modules can be hundreds of MB.
+        const md = await readModule(Buffer.from(data.buffer, data.byteOffset, data.byteLength))
+        // readModule has already told the user why.
+        if(!md){
+            return false
+        }
+        md.id = v4()
+        const db = getDatabase()
+        db.modules.push(md)
+        notifySuccess(language.successImport)
+        openSettings(SettingsRoute.Module)
+        return true
+    }
+    return false
+}
+
 export async function characterURLImport() {
     const realmPath = (new URLSearchParams(location.search)).get('realm')
     try {
@@ -429,7 +475,7 @@ export async function characterURLImport() {
                 method: 'GET',
             })
             const data = new Uint8Array(await res.arrayBuffer())
-            await importFile(getFileName(res), data)
+            await importFileByName(getFileName(res), data)
             checkCharOrder()
         } catch (error) {
             notifyError(language.errors.noData)
@@ -440,6 +486,7 @@ export async function characterURLImport() {
         const data = hash.replace('#import_module=', '')
         const importData = JSON.parse(Buffer.from(decodeURIComponent(data), 'base64').toString('utf-8'))
         importData.id = v4()
+        delete importData.mcp
 
         const db = getDatabase()
         if(importData.lowLevelAccess){
@@ -504,7 +551,7 @@ export async function characterURLImport() {
             for(const f of files){
                 const file = await f.getFile()
                 const data = new Uint8Array(await file.arrayBuffer())
-                await importFile(f.name, data);
+                await importFileByName(f.name, data);
             }
         }
         //@ts-expect-error launchQueue is File Handling API for PWA, not yet in TypeScript's Window interface
@@ -514,34 +561,6 @@ export async function characterURLImport() {
                 handleFiles(files)
             }
         });
-    }
-
-    async function importFile(name:string, data:Uint8Array) {
-        if(name.endsWith('.charx') || name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.png')){
-            await importCharacterProcess({
-                name: name,
-                data: data
-            })
-            return
-        }
-        if(name.endsWith('.risupreset') || name.endsWith('.risup')){
-            await importPreset({
-                name: name,
-                data: data
-            })
-            openSettings(SettingsRoute.ChatBot)
-            notifySuccess(language.successImport)
-            return
-        }
-        if(name.endsWith('risum')){
-            const md = await readModule(Buffer.from(data))
-            md.id = v4()
-            const db = getDatabase()
-            db.modules.push(md)
-            notifySuccess(language.successImport)
-            openSettings(SettingsRoute.Module)
-            return
-        }
     }
 
     function getFileName(res : Response) : string {
