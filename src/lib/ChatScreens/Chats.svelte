@@ -81,14 +81,73 @@
     const MOUNTS_PER_FRAME = 2
     let pendingFrame = 0
 
+    // Nothing is added while the chat is being scrolled (a finger on it, or
+    // a fling still moving it): content inserted above the view mid-fling can
+    // knock the fling off course on mobile, and the work would compete with
+    // scrolling frames. Pending messages mount once it has come to rest.
+    const SCROLL_IDLE_MS = 150
+    let lastScrollAt = 0
+    let touchActive = false
+    let scrollWatchTarget: HTMLElement | null = null
+
+    const onWatchedScroll = () => { lastScrollAt = performance.now() }
+    const onTouchStart = () => { touchActive = true }
+    const onTouchEnd = () => { touchActive = false; lastScrollAt = performance.now() }
+
+    function scrollBusy() {
+        return touchActive || performance.now() - lastScrollAt < SCROLL_IDLE_MS
+    }
+
+    function setScrollWatching(on: boolean) {
+        const target = on ? chatBody?.parentElement ?? null : null
+        if(target === scrollWatchTarget){
+            return
+        }
+        if(scrollWatchTarget){
+            scrollWatchTarget.removeEventListener('scroll', onWatchedScroll)
+            scrollWatchTarget.removeEventListener('touchstart', onTouchStart)
+            scrollWatchTarget.removeEventListener('touchend', onTouchEnd)
+            scrollWatchTarget.removeEventListener('touchcancel', onTouchEnd)
+        }
+        scrollWatchTarget = target
+        touchActive = false
+        if(target){
+            target.addEventListener('scroll', onWatchedScroll, { passive: true })
+            target.addEventListener('touchstart', onTouchStart, { passive: true })
+            target.addEventListener('touchend', onTouchEnd, { passive: true })
+            target.addEventListener('touchcancel', onTouchEnd, { passive: true })
+        }
+    }
+
     function schedulePendingMounts() {
         if(pendingFrame){
             return
         }
         pendingFrame = requestAnimationFrame(() => {
             pendingFrame = 0
+            if(scrollBusy()){
+                // Check again next frame without walking the messages.
+                schedulePendingMounts()
+                return
+            }
             updateChatBody()
         })
+    }
+
+    // Hashing every loaded message's text on each pass adds up while pending
+    // messages mount over many frames; the text hash is kept per string.
+    const dataHashCache = new Map<string, number>()
+
+    function dataHashOf(data: string) {
+        let hash = dataHashCache.get(data)
+        if(hash === undefined){
+            if(dataHashCache.size > 5000){
+                dataHashCache.clear()
+            }
+            hash = hashCode(data)
+            dataHashCache.set(data, hash)
+        }
+        return hash
     }
 
     // Messages far outside the view get `content-visibility: auto`, so the
@@ -97,18 +156,52 @@
     // containment would clip content that spills out of a message (an image
     // enlarged on hover) and would anchor `position: fixed` inside it.
     // Find-in-page still reaches skipped messages.
+    // Only a message that has finished rendering is skipped: one mounted far
+    // away (an older page) is still parsing and loading images, and while
+    // skipped those would not change its size, so the growth would land
+    // once it scrolls into view and push what the user is reading.
+    const SETTLE_MS = 1000
     let farObserver: IntersectionObserver | null = null
+    const farElements = new Set<HTMLElement>()
+
+    function hasSettled(el: HTMLElement) {
+        if(performance.now() - Number(el.dataset.mountedAt ?? 0) < SETTLE_MS){
+            return false
+        }
+        for(const img of el.querySelectorAll('img')){
+            if(!img.complete){
+                return false
+            }
+        }
+        return true
+    }
+
+    function skipWhenSettled(el: HTMLElement) {
+        if(!farElements.has(el) || !el.isConnected || !farObserver){
+            return
+        }
+        if(!hasSettled(el)){
+            setTimeout(() => skipWhenSettled(el), SETTLE_MS)
+            return
+        }
+        const height = el.getBoundingClientRect().height
+        if(height > 0){
+            el.style.containIntrinsicSize = `auto ${height}px`
+            el.style.contentVisibility = 'auto'
+        }
+    }
 
     function onFarChange(entries: IntersectionObserverEntry[]) {
         for(const entry of entries){
             const el = entry.target as HTMLElement
             if(entry.isIntersecting){
+                farElements.delete(el)
                 el.style.contentVisibility = ''
                 el.style.containIntrinsicSize = ''
             }
-            else if(entry.boundingClientRect.height > 0){
-                el.style.containIntrinsicSize = `auto ${entry.boundingClientRect.height}px`
-                el.style.contentVisibility = 'auto'
+            else{
+                farElements.add(el)
+                skipWhenSettled(el)
             }
         }
     }
@@ -126,6 +219,7 @@
         else if(!on && farObserver){
             farObserver.disconnect()
             farObserver = null
+            farElements.clear()
             for(const el of mountElements.values()){
                 el.style.contentVisibility = ''
                 el.style.containIntrinsicSize = ''
@@ -167,6 +261,8 @@
         }
 
         setFarObserving(progressive)
+        setScrollWatching(progressive)
+        const busy = progressive && scrollBusy()
         const passStart = performance.now()
         let mountedThisPass = 0
         let deferred = false
@@ -215,11 +311,12 @@
             const reloadPointer = reloadPointerMap[i] ?? 0;
             const isRerollTarget = i === lastRealCharIdx;
             const activeStreamingMessage = i === activeStreamingIndex && message.role === 'char';
-            const hashMessageData = activeStreamingMessage ? '' : message.data;
-            let hashd = hashMessageData + (message.chatId ?? '') + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
+            const hashMessageData = activeStreamingMessage ? 0 : dataHashOf(message.data);
+            let hashd = hashMessageData + '|' + (message.chatId ?? '') + '|' + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
             const currentHash = hashCode(hashd);
-            if(!hashes.has(currentHash) && progressive && mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)){
-                // Out of time for this frame: the rest mounts on the next ones.
+            if(!hashes.has(currentHash) && progressive && (busy || (mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)))){
+                // Scrolling, or out of time for this frame: the rest mounts
+                // on the next ones.
                 deferred = true
                 continue
             }
@@ -229,6 +326,7 @@
                 const b = document.createElement('div');
                 b.setAttribute('x-hashed', currentHash.toString());
                 b.classList.add('chat-message-container');
+                b.dataset.mountedAt = String(performance.now());
                 const inst = mount(Chat, {
                     target: b,
                     props: {
@@ -290,6 +388,7 @@
             const element = mountElements.get(hash);
             if(element){
                 farObserver?.unobserve(element);
+                farElements.delete(element);
                 element.remove();
             }
             mountElements.delete(hash);
@@ -310,6 +409,8 @@
         }
         farObserver?.disconnect();
         farObserver = null;
+        farElements.clear();
+        setScrollWatching(false);
         hashes.clear();
         mountInstances.forEach((inst) => {
             unmount(inst);
