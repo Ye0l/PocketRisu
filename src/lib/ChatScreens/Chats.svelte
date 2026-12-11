@@ -80,6 +80,7 @@
     const MOUNT_BUDGET_MS = 6
     const MOUNTS_PER_FRAME = 2
     let pendingFrame = 0
+    let hasDeferredMounts = false
 
     // Nothing is added while the chat is being scrolled (a finger on it, or
     // a fling still moving it): content inserted above the view mid-fling can
@@ -105,6 +106,7 @@
         }
         if(scrollWatchTarget){
             scrollWatchTarget.removeEventListener('scroll', onWatchedScroll)
+            scrollWatchTarget.removeEventListener('wheel', onWatchedScroll)
             scrollWatchTarget.removeEventListener('touchstart', onTouchStart)
             scrollWatchTarget.removeEventListener('touchend', onTouchEnd)
             scrollWatchTarget.removeEventListener('touchcancel', onTouchEnd)
@@ -113,6 +115,7 @@
         touchActive = false
         if(target){
             target.addEventListener('scroll', onWatchedScroll, { passive: true })
+            target.addEventListener('wheel', onWatchedScroll, { passive: true })
             target.addEventListener('touchstart', onTouchStart, { passive: true })
             target.addEventListener('touchend', onTouchEnd, { passive: true })
             target.addEventListener('touchcancel', onTouchEnd, { passive: true })
@@ -162,10 +165,17 @@
     // once it scrolls into view and push what the user is reading.
     const SETTLE_MS = 1000
     let farObserver: IntersectionObserver | null = null
+    let farResizeObserver: ResizeObserver | null = null
+    let lastContainerWidth = 0
+    let skipTimer: ReturnType<typeof setTimeout> | null = null
     const farElements = new Set<HTMLElement>()
+    const pendingSkip = new Set<HTMLElement>()
 
     function hasSettled(el: HTMLElement) {
         if(performance.now() - Number(el.dataset.mountedAt ?? 0) < SETTLE_MS){
+            return false
+        }
+        if(el.querySelector('[data-inlay-id], img[data-inlay-pending]')){
             return false
         }
         for(const img of el.querySelectorAll('img')){
@@ -176,50 +186,110 @@
         return true
     }
 
-    function skipWhenSettled(el: HTMLElement) {
-        if(!farElements.has(el) || !el.isConnected || !farObserver){
+    function scheduleSkipFlush(delay: number) {
+        if(skipTimer !== null || pendingSkip.size === 0 || !farObserver){
             return
         }
-        if(!hasSettled(el)){
-            setTimeout(() => skipWhenSettled(el), SETTLE_MS)
+        skipTimer = setTimeout(() => {
+            skipTimer = null
+            flushPendingSkips()
+        }, delay)
+    }
+
+    function flushPendingSkips() {
+        if(!farObserver || pendingSkip.size === 0){
             return
         }
-        const height = el.getBoundingClientRect().height
-        if(height > 0){
-            el.style.containIntrinsicSize = `auto ${height}px`
-            el.style.contentVisibility = 'auto'
+        if(scrollBusy()){
+            scheduleSkipFlush(SCROLL_IDLE_MS)
+            return
+        }
+        let hasUnsettled = false
+        for(const el of Array.from(pendingSkip)){
+            if(!farElements.has(el) || !el.isConnected){
+                pendingSkip.delete(el)
+                continue
+            }
+            if(!hasSettled(el)){
+                hasUnsettled = true
+                continue
+            }
+            const height = el.getBoundingClientRect().height
+            if(height > 0){
+                el.style.containIntrinsicSize = `auto ${height}px`
+                el.style.contentVisibility = 'auto'
+            }
+            pendingSkip.delete(el)
+        }
+        if(hasUnsettled && pendingSkip.size > 0){
+            scheduleSkipFlush(SETTLE_MS)
         }
     }
 
     function onFarChange(entries: IntersectionObserverEntry[]) {
+        let added = false
         for(const entry of entries){
             const el = entry.target as HTMLElement
             if(entry.isIntersecting){
                 farElements.delete(el)
+                pendingSkip.delete(el)
                 el.style.contentVisibility = ''
                 el.style.containIntrinsicSize = ''
             }
             else{
                 farElements.add(el)
-                skipWhenSettled(el)
+                if(el.style.contentVisibility !== 'auto'){
+                    pendingSkip.add(el)
+                    added = true
+                }
             }
+        }
+        if(added){
+            scheduleSkipFlush(SCROLL_IDLE_MS)
         }
     }
 
     function setFarObserving(on: boolean) {
         if(on && !farObserver && chatBody?.parentElement){
+            const root = chatBody.parentElement
             farObserver = new IntersectionObserver(onFarChange, {
-                root: chatBody.parentElement,
+                root,
                 rootMargin: '150% 0px',
             })
             for(const el of mountElements.values()){
                 farObserver.observe(el)
             }
+            lastContainerWidth = root.clientWidth
+            if(typeof ResizeObserver !== 'undefined'){
+                farResizeObserver = new ResizeObserver(() => {
+                    const width = root.clientWidth
+                    if(Math.abs(width - lastContainerWidth) <= 0.5){
+                        return
+                    }
+                    lastContainerWidth = width
+                    for(const el of mountElements.values()){
+                        el.style.contentVisibility = ''
+                        el.style.containIntrinsicSize = ''
+                    }
+                    for(const el of farElements){
+                        pendingSkip.add(el)
+                    }
+                    scheduleSkipFlush(SCROLL_IDLE_MS)
+                })
+                farResizeObserver.observe(root)
+            }
         }
         else if(!on && farObserver){
+            if(skipTimer !== null){
+                clearTimeout(skipTimer)
+                skipTimer = null
+            }
             farObserver.disconnect()
             farObserver = null
+            farResizeObserver?.disconnect()
+            farResizeObserver = null
             farElements.clear()
+            pendingSkip.clear()
             for(const el of mountElements.values()){
                 el.style.contentVisibility = ''
                 el.style.containIntrinsicSize = ''
@@ -389,12 +459,14 @@
             if(element){
                 farObserver?.unobserve(element);
                 farElements.delete(element);
+                pendingSkip.delete(element);
                 element.remove();
             }
             mountElements.delete(hash);
         });
 
         hashes = currentHashes;
+        hasDeferredMounts = deferred;
 
         if(deferred){
             schedulePendingMounts()
@@ -407,9 +479,17 @@
             cancelAnimationFrame(pendingFrame);
             pendingFrame = 0;
         }
+        if(skipTimer !== null){
+            clearTimeout(skipTimer);
+            skipTimer = null;
+        }
+        hasDeferredMounts = false;
         farObserver?.disconnect();
         farObserver = null;
+        farResizeObserver?.disconnect();
+        farResizeObserver = null;
         farElements.clear();
+        pendingSkip.clear();
         setScrollWatching(false);
         hashes.clear();
         mountInstances.forEach((inst) => {
@@ -436,6 +516,8 @@
         if(!element || !chatScreen) return;
         scrollWithinContainer(element, chatScreen, { block: 'start', behavior: 'instant' });
     }
+
+    export const hasPendingMounts = () => hasDeferredMounts;
 
     export const scrollToLatestMessage = () => {
         if(!chatBody) return;

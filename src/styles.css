@@ -700,6 +700,10 @@ body {
   overflow-wrap: anywhere;
 }
 
+.chat-message-container {
+  display: flow-root;
+}
+
 .chat-message-container .dyna-icon {
   display: none;
 }

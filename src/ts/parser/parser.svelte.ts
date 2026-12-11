@@ -997,7 +997,7 @@ export function resolveInlayPlaceholders(root: HTMLElement) {
                 }
             }
         })
-    }, { rootMargin: '200px' }) // Start loading a bit before they scroll into view
+    }, { rootMargin: '150% 0px' }) // Resolve well before entering the viewport to avoid layout shifts while scrolling
 
     placeholders.forEach(el => observer.observe(el))
 }

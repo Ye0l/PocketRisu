@@ -1397,7 +1397,7 @@ import { isMobile } from 'src/ts/platform'
             // it takes a few frames to mount.
             //@ts-expect-error clientHeight doesn't exist on EventTarget, but target is HTMLElement here
             const loadThreshold = chatProgressive ? e.target.clientHeight * 1.5 : 100
-            if(scrolled < loadThreshold && currentChat.length > loadPages){
+            if(scrolled < loadThreshold && currentChat.length > loadPages && !chatsInstance?.hasPendingMounts?.()){
                 loadPages += getAdditionalChatLoadPages(DBState.db)
             }
             const chatTarget = e.target as HTMLElement;
