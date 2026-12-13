@@ -1,3 +1,44 @@
+<script module lang="ts">
+    // Remember loaded image aspect ratios across chat switches so repeated
+    // <img> tags (sprites, expressions, CGs, external images) reserve their
+    // layout box immediately without case-by-case image handling.
+    const imgAspectCache = new Map<string, string>();
+
+    function rememberImgAspect(img: HTMLImageElement) {
+        if (img.dataset.cachedAspect) {
+            img.style.aspectRatio = '';
+            delete img.dataset.cachedAspect;
+        }
+        if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+        const ratio = `${img.naturalWidth} / ${img.naturalHeight}`;
+        const src = img.getAttribute('src');
+        const current = img.currentSrc;
+        if (imgAspectCache.size > 2000) {
+            imgAspectCache.clear();
+        }
+        if (src) imgAspectCache.set(src, ratio);
+        if (current && current !== src) imgAspectCache.set(current, ratio);
+    }
+
+    function applyCachedImgAspect(img: HTMLImageElement) {
+        if (img.hasAttribute('width') || img.hasAttribute('height')) {
+            return;
+        }
+        if (img.style.aspectRatio && !img.dataset.cachedAspect) {
+            return;
+        }
+        const ratio = (img.currentSrc && imgAspectCache.get(img.currentSrc))
+            || (img.getAttribute('src') && imgAspectCache.get(img.getAttribute('src')!));
+        if (ratio) {
+            img.style.aspectRatio = ratio;
+            img.dataset.cachedAspect = '1';
+        } else if (img.dataset.cachedAspect) {
+            img.style.aspectRatio = '';
+            delete img.dataset.cachedAspect;
+        }
+    }
+</script>
+
 <script lang="ts">
     import type { character, Message, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte';
     import { mount, onDestroy, unmount } from 'svelte';
@@ -166,13 +207,83 @@
     const SETTLE_MS = 1000
     let farObserver: IntersectionObserver | null = null
     let farResizeObserver: ResizeObserver | null = null
+    let itemResizeObserver: ResizeObserver | null = null
+    let imgMutationObserver: MutationObserver | null = null
+    let mediaLoadTarget: HTMLElement | null = null
     let lastContainerWidth = 0
     let skipTimer: ReturnType<typeof setTimeout> | null = null
     const farElements = new Set<HTMLElement>()
     const pendingSkip = new Set<HTMLElement>()
+    const lastChangedAt = new WeakMap<HTMLElement, number>()
+
+    function onMediaLoad(e: Event) {
+        const target = e.target
+        if(!(target instanceof HTMLImageElement)){
+            return
+        }
+        rememberImgAspect(target)
+        const msgEl = target.closest('.chat-message-container') as HTMLElement | null
+        if(!msgEl){
+            return
+        }
+        lastChangedAt.set(msgEl, performance.now())
+        if(msgEl.style.contentVisibility === 'auto'){
+            msgEl.style.contentVisibility = ''
+            msgEl.style.containIntrinsicSize = ''
+            if(farElements.has(msgEl)){
+                pendingSkip.add(msgEl)
+                scheduleSkipFlush(SETTLE_MS)
+            }
+        }
+    }
+
+    function setMediaWatching(on: boolean) {
+        const target = on ? chatBody ?? null : null
+        if(target === mediaLoadTarget){
+            return
+        }
+        if(mediaLoadTarget){
+            mediaLoadTarget.removeEventListener('load', onMediaLoad, true)
+        }
+        imgMutationObserver?.disconnect()
+        imgMutationObserver = null
+        mediaLoadTarget = target
+        if(target){
+            target.addEventListener('load', onMediaLoad, true)
+            if(typeof MutationObserver !== 'undefined'){
+                imgMutationObserver = new MutationObserver((records) => {
+                    for(const record of records){
+                        if(record.type === 'attributes'){
+                            if(record.target instanceof HTMLImageElement){
+                                applyCachedImgAspect(record.target)
+                            }
+                            continue
+                        }
+                        for(const node of record.addedNodes){
+                            if(node instanceof HTMLImageElement){
+                                applyCachedImgAspect(node)
+                            }
+                            else if(node instanceof Element){
+                                for(const img of node.querySelectorAll('img')){
+                                    applyCachedImgAspect(img)
+                                }
+                            }
+                        }
+                    }
+                })
+                imgMutationObserver.observe(target, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['src'],
+                })
+            }
+        }
+    }
 
     function hasSettled(el: HTMLElement) {
-        if(performance.now() - Number(el.dataset.mountedAt ?? 0) < SETTLE_MS){
+        const lastChange = lastChangedAt.get(el) ?? Number(el.dataset.mountedAt ?? 0)
+        if(performance.now() - lastChange < SETTLE_MS){
             return false
         }
         if(el.querySelector('[data-inlay-id], img[data-inlay-pending]')){
@@ -261,6 +372,18 @@
             }
             lastContainerWidth = root.clientWidth
             if(typeof ResizeObserver !== 'undefined'){
+                itemResizeObserver = new ResizeObserver((entries) => {
+                    const now = performance.now()
+                    for(const entry of entries){
+                        const el = entry.target as HTMLElement
+                        if(el.style.contentVisibility !== 'auto'){
+                            lastChangedAt.set(el, now)
+                        }
+                    }
+                })
+                for(const el of mountElements.values()){
+                    itemResizeObserver.observe(el)
+                }
                 farResizeObserver = new ResizeObserver(() => {
                     const width = root.clientWidth
                     if(Math.abs(width - lastContainerWidth) <= 0.5){
@@ -288,6 +411,8 @@
             farObserver = null
             farResizeObserver?.disconnect()
             farResizeObserver = null
+            itemResizeObserver?.disconnect()
+            itemResizeObserver = null
             farElements.clear()
             pendingSkip.clear()
             for(const el of mountElements.values()){
@@ -332,6 +457,7 @@
 
         setFarObserving(progressive)
         setScrollWatching(progressive)
+        setMediaWatching(true)
         const busy = progressive && scrollBusy()
         const passStart = performance.now()
         let mountedThisPass = 0
@@ -424,6 +550,7 @@
                 mountInstances.set(currentHash, inst);
                 mountElements.set(currentHash, b);
                 farObserver?.observe(b);
+                itemResizeObserver?.observe(b);
                 const nextElement = nextHash === 0 ? null : mountElements.get(nextHash);
                 if(nextElement){
                     chatBody.insertBefore(b, nextElement?.nextSibling);
@@ -458,6 +585,7 @@
             const element = mountElements.get(hash);
             if(element){
                 farObserver?.unobserve(element);
+                itemResizeObserver?.unobserve(element);
                 farElements.delete(element);
                 pendingSkip.delete(element);
                 element.remove();
@@ -488,9 +616,12 @@
         farObserver = null;
         farResizeObserver?.disconnect();
         farResizeObserver = null;
+        itemResizeObserver?.disconnect();
+        itemResizeObserver = null;
         farElements.clear();
         pendingSkip.clear();
         setScrollWatching(false);
+        setMediaWatching(false);
         hashes.clear();
         mountInstances.forEach((inst) => {
             unmount(inst);
