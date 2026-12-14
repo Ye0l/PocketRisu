@@ -40,7 +40,7 @@
 </script>
 
 <script lang="ts">
-    import type { character, Message, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte';
+    import type { character, Message, MessageGenerationInfo, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte';
     import { mount, onDestroy, unmount } from 'svelte';
     import Chat from './Chat.svelte';
     import { getCharImage } from 'src/ts/characters';
@@ -97,6 +97,8 @@
             isOptimizedStreamingMessage: boolean
             streamingOptimizationMode: StreamingDisplayOptimizationMode
             rawStreamingText: string
+            message?: string
+            messageGenerationInfo?: MessageGenerationInfo | null
         }) => void
         updateRerollTarget?: (state: {
             rerollIcon: boolean|'dynamic'|'force'
@@ -108,6 +110,11 @@
     }
     let mountInstances: Map<number, ChatInstance> = new Map();
     let mountElements: Map<number, HTMLDivElement> = new Map();
+    let activeStreamingMount: {
+        hash: number
+        baseKey: string
+        chatRoomId: string | null
+    } | null = null;
 
     // ─── Progressive rendering ──────────────────────────────────────────────
     // Mounting a message runs its whole display pipeline (scripts, markdown,
@@ -131,10 +138,53 @@
     let lastScrollAt = 0
     let touchActive = false
     let scrollWatchTarget: HTMLElement | null = null
+    const trackedTouchTargets = new Set<EventTarget>()
 
     const onWatchedScroll = () => { lastScrollAt = performance.now() }
-    const onTouchStart = () => { touchActive = true }
-    const onTouchEnd = () => { touchActive = false; lastScrollAt = performance.now() }
+    const clearTrackedTouchTargets = () => {
+        for(const t of trackedTouchTargets){
+            t.removeEventListener('touchend', onTrackedTouchEnd)
+            t.removeEventListener('touchcancel', onTrackedTouchEnd)
+        }
+        trackedTouchTargets.clear()
+    }
+    const onTrackedTouchEnd = (e: Event) => {
+        if(typeof TouchEvent !== 'undefined' && e instanceof TouchEvent && e.touches.length > 0){
+            return
+        }
+        clearTrackedTouchTargets()
+        touchActive = false
+        lastScrollAt = performance.now()
+    }
+    const onTouchStart = (e: TouchEvent) => {
+        touchActive = true
+        // Touch Events dispatch touchend/touchcancel to the original touchstart
+        // target even after that node is detached from the DOM (e.g. during
+        // streaming updates), in which case it never bubbles to scrollWatchTarget.
+        for(const touch of Array.from(e.changedTouches)){
+            const t = touch.target
+            if(t && t !== scrollWatchTarget && !trackedTouchTargets.has(t)){
+                trackedTouchTargets.add(t)
+                t.addEventListener('touchend', onTrackedTouchEnd, { passive: true })
+                t.addEventListener('touchcancel', onTrackedTouchEnd, { passive: true })
+            }
+        }
+    }
+    const onTouchEnd = (e: TouchEvent) => {
+        if(e.touches.length > 0){
+            return
+        }
+        clearTrackedTouchTargets()
+        touchActive = false
+        lastScrollAt = performance.now()
+    }
+    const clearTouchActive = () => {
+        if(touchActive){
+            clearTrackedTouchTargets()
+            touchActive = false
+            lastScrollAt = performance.now()
+        }
+    }
 
     function scrollBusy() {
         return touchActive || performance.now() - lastScrollAt < SCROLL_IDLE_MS
@@ -151,7 +201,10 @@
             scrollWatchTarget.removeEventListener('touchstart', onTouchStart)
             scrollWatchTarget.removeEventListener('touchend', onTouchEnd)
             scrollWatchTarget.removeEventListener('touchcancel', onTouchEnd)
+            window.removeEventListener('blur', clearTouchActive)
+            document.removeEventListener('visibilitychange', clearTouchActive)
         }
+        clearTrackedTouchTargets()
         scrollWatchTarget = target
         touchActive = false
         if(target){
@@ -160,6 +213,8 @@
             target.addEventListener('touchstart', onTouchStart, { passive: true })
             target.addEventListener('touchend', onTouchEnd, { passive: true })
             target.addEventListener('touchcancel', onTouchEnd, { passive: true })
+            window.addEventListener('blur', clearTouchActive)
+            document.addEventListener('visibilitychange', clearTouchActive)
         }
     }
 
@@ -471,11 +526,15 @@
         let loadStart = messages.length - 1
         let loadEnd = messages.length - loadPages
         const currentChat = currentCharacter.chats?.[currentCharacter.chatPage]
+        const currentChatRoomId = getCurrentChatRoomId();
         const configuredPerformanceMode = DBState.db.streamingDisplayOptimizationMode ?? 'off';
         const performanceMode = currentChat?.isStreaming
             ? currentChat.activeStreamingDisplayOptimizationMode ?? configuredPerformanceMode
             : configuredPerformanceMode
         const activeStreamingIndex = performanceMode !== 'off' && currentChat?.isStreaming
+            ? messages.length - 1
+            : -1
+        const liveStreamingIndex = currentChat?.isStreaming
             ? messages.length - 1
             : -1
 
@@ -507,10 +566,37 @@
             const reloadPointer = reloadPointerMap[i] ?? 0;
             const isRerollTarget = i === lastRealCharIdx;
             const activeStreamingMessage = i === activeStreamingIndex && message.role === 'char';
+            const isLiveStreamingMessage = i === liveStreamingIndex && message.role === 'char';
+            const baseKey = (message.chatId ?? '') + '|' + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
             const hashMessageData = activeStreamingMessage ? 0 : dataHashOf(message.data);
-            let hashd = hashMessageData + '|' + (message.chatId ?? '') + '|' + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
+            let hashd = hashMessageData + '|' + baseKey;
             const currentHash = hashCode(hashd);
-            if(!hashes.has(currentHash) && progressive && (busy || (mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)))){
+            // Reuse the mounted Chat instance while a message is streaming and
+            // when it transitions to its finalized hash so ChatBody keeps its
+            // lastParsed HTML instead of unmounting, collapsing to 0px, and
+            // shifting the scroll position.
+            if(
+                !hashes.has(currentHash)
+                && activeStreamingMount
+                && activeStreamingMount.chatRoomId === currentChatRoomId
+                && activeStreamingMount.baseKey === baseKey
+                && hashes.has(activeStreamingMount.hash)
+            ){
+                const oldHash = activeStreamingMount.hash;
+                const inst = mountInstances.get(oldHash);
+                const el = mountElements.get(oldHash);
+                if(inst && el){
+                    hashes.delete(oldHash);
+                    hashes.add(currentHash);
+                    mountInstances.delete(oldHash);
+                    mountInstances.set(currentHash, inst);
+                    mountElements.delete(oldHash);
+                    mountElements.set(currentHash, el);
+                    el.setAttribute('x-hashed', currentHash.toString());
+                }
+            }
+            const isLatestMessage = i === loadStart;
+            if(!hashes.has(currentHash) && progressive && !isLatestMessage && (busy || (mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)))){
                 // Scrolling, or out of time for this frame: the rest mounts
                 // on the next ones.
                 deferred = true
@@ -565,10 +651,22 @@
                     isOptimizedStreamingMessage: activeStreamingMessage,
                     streamingOptimizationMode: performanceMode,
                     rawStreamingText: message.data,
+                    message: message.data,
+                    messageGenerationInfo: message.generationInfo ?? null,
                 })
                 // A message that stopped being the reroll target must also drop its
                 // swipe-delete control: onDeleteSwipe acts on the current last message.
                 inst?.updateRerollTarget?.(rerollTargetState(message, isRerollTarget))
+            }
+            if(isLiveStreamingMessage){
+                activeStreamingMount = {
+                    hash: currentHash,
+                    baseKey,
+                    chatRoomId: currentChatRoomId,
+                };
+            }
+            else if(activeStreamingMount && activeStreamingMount.chatRoomId === currentChatRoomId && activeStreamingMount.baseKey === baseKey){
+                activeStreamingMount = null;
             }
             nextHash = currentHash;
 
@@ -594,6 +692,9 @@
         });
 
         hashes = currentHashes;
+        if(activeStreamingMount && !hashes.has(activeStreamingMount.hash)){
+            activeStreamingMount = null;
+        }
         hasDeferredMounts = deferred;
 
         if(deferred){
@@ -623,6 +724,7 @@
         setScrollWatching(false);
         setMediaWatching(false);
         hashes.clear();
+        activeStreamingMount = null;
         mountInstances.forEach((inst) => {
             unmount(inst);
         });

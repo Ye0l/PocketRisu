@@ -223,6 +223,12 @@
     }
 
     let shouldRenderRawStreaming = $derived(renderRawStreaming && !translated && !retranslate)
+    let wasRawStreaming = $state(false)
+    $effect.pre(() => {
+        if(shouldRenderRawStreaming){
+            wasRawStreaming = true
+        }
+    })
 
     const markParsing = async (data: string, charArg: string | simpleCharacterArgument, chatID: number, requestedRevision: number, tries?:number) => {
         // track 'translated' and 'retranslate' state
@@ -445,7 +451,11 @@
     <span class="whitespace-pre-wrap">{rawStreamingText}</span>
 {:else}
     {#await markParsingResult}
-        {@html addMetadataToElement(trimMarkdown(lastParsed), modelShortName)}
+        {#if lastParsed}
+            {@html addMetadataToElement(trimMarkdown(lastParsed), modelShortName)}
+        {:else if wasRawStreaming && rawStreamingText}
+            <span class="whitespace-pre-wrap">{rawStreamingText}</span>
+        {/if}
     {:then md}
         {@html addMetadataToElement(trimMarkdown(md), modelShortName)}
     {/await}

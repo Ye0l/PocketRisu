@@ -106,10 +106,18 @@
         isOptimizedStreamingMessage: boolean
         streamingOptimizationMode: StreamingDisplayOptimizationMode
         rawStreamingText: string
+        message?: string
+        messageGenerationInfo?: MessageGenerationInfo | null
     }){
         isOptimizedStreamingMessage = state.isOptimizedStreamingMessage
         streamingOptimizationMode = state.streamingOptimizationMode
         rawStreamingText = state.rawStreamingText
+        if(state.message !== undefined){
+            message = state.message
+        }
+        if(state.messageGenerationInfo !== undefined){
+            messageGenerationInfo = state.messageGenerationInfo
+        }
     }
 
     // The reroll/swipe controls follow whichever message is currently the last
