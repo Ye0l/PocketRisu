@@ -1,39 +1,53 @@
 <script module lang="ts">
-    // Remember loaded image aspect ratios across chat switches so repeated
-    // <img> tags (sprites, expressions, CGs, external images) reserve their
-    // layout box immediately without case-by-case image handling.
-    const imgAspectCache = new Map<string, string>();
+    // Remember loaded image aspect ratios and rendered heights across chat
+    // switches so repeated <img> tags reserve their actual layout box even
+    // when styled with `max-height: 30vh!important` and no width/height attrs.
+    const imgLayoutCache = new Map<string, { ratio: string; height: number }>();
 
-    function rememberImgAspect(img: HTMLImageElement) {
+    function imgCacheKey(src: string, containerWidth: number) {
+        const bucket = containerWidth > 0 ? Math.round(containerWidth / 32) * 32 : 0;
+        return `${bucket}|${src}`;
+    }
+
+    function rememberImgAspect(img: HTMLImageElement, containerWidth = 0) {
         if (img.dataset.cachedAspect) {
             img.style.aspectRatio = '';
+            img.style.minHeight = '';
             delete img.dataset.cachedAspect;
         }
         if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
         const ratio = `${img.naturalWidth} / ${img.naturalHeight}`;
+        const renderedHeight = Math.round(img.getBoundingClientRect().height);
         const src = img.getAttribute('src');
         const current = img.currentSrc;
-        if (imgAspectCache.size > 2000) {
-            imgAspectCache.clear();
+        if (imgLayoutCache.size > 2000) {
+            imgLayoutCache.clear();
         }
-        if (src) imgAspectCache.set(src, ratio);
-        if (current && current !== src) imgAspectCache.set(current, ratio);
+        const entry = { ratio, height: renderedHeight > 0 ? renderedHeight : 0 };
+        if (src) imgLayoutCache.set(imgCacheKey(src, containerWidth), entry);
+        if (current && current !== src) imgLayoutCache.set(imgCacheKey(current, containerWidth), entry);
     }
 
-    function applyCachedImgAspect(img: HTMLImageElement) {
+    function applyCachedImgAspect(img: HTMLImageElement, containerWidth = 0) {
         if (img.hasAttribute('width') || img.hasAttribute('height')) {
             return;
         }
-        if (img.style.aspectRatio && !img.dataset.cachedAspect) {
+        if ((img.style.aspectRatio || img.style.minHeight) && !img.dataset.cachedAspect) {
             return;
         }
-        const ratio = (img.currentSrc && imgAspectCache.get(img.currentSrc))
-            || (img.getAttribute('src') && imgAspectCache.get(img.getAttribute('src')!));
-        if (ratio) {
-            img.style.aspectRatio = ratio;
+        const current = img.currentSrc;
+        const src = img.getAttribute('src');
+        const cached = (current && imgLayoutCache.get(imgCacheKey(current, containerWidth)))
+            || (src && imgLayoutCache.get(imgCacheKey(src, containerWidth)));
+        if (cached) {
+            img.style.aspectRatio = cached.ratio;
+            if (cached.height > 0) {
+                img.style.minHeight = `${cached.height}px`;
+            }
             img.dataset.cachedAspect = '1';
         } else if (img.dataset.cachedAspect) {
             img.style.aspectRatio = '';
+            img.style.minHeight = '';
             delete img.dataset.cachedAspect;
         }
     }
@@ -48,6 +62,7 @@
     import { chatFoldedStateMessageIndex } from 'src/ts/globalApi.svelte';
     import { get } from 'svelte/store';
     import { scrollWithinContainer } from './scrollWithin';
+    import { captureScrollAnchor, restoreScrollAnchor, type ScrollAnchor } from './scrollAnchor';
     
     const getCurrentChatRoomId = () => {
         const charId = get(selectedCharID);
@@ -113,6 +128,7 @@
     let activeStreamingMount: {
         hash: number
         baseKey: string
+        idx: number
         chatRoomId: string | null
     } | null = null;
 
@@ -139,8 +155,42 @@
     let touchActive = false
     let scrollWatchTarget: HTMLElement | null = null
     const trackedTouchTargets = new Set<EventTarget>()
+    let currentAnchor: ScrollAnchor | null = null
+    let isAdjustingScroll = false
+    let userScrolledSinceNewMessage = false
+    let autoScrollTimer: ReturnType<typeof setTimeout> | null = null
 
-    const onWatchedScroll = () => { lastScrollAt = performance.now() }
+    function refreshScrollAnchor() {
+        if(!progressive || !scrollWatchTarget || !chatBody || isAdjustingScroll){
+            return
+        }
+        currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody)
+    }
+
+    function compensateScrollAnchor(anchorOverride?: ScrollAnchor | null) {
+        const anchor = anchorOverride ?? currentAnchor
+        if(!progressive || !scrollWatchTarget || !chatBody || !anchor || touchActive){
+            return
+        }
+        isAdjustingScroll = true
+        const delta = restoreScrollAnchor(scrollWatchTarget, chatBody, anchor)
+        if(delta !== 0){
+            requestAnimationFrame(() => {
+                isAdjustingScroll = false
+            })
+        } else {
+            isAdjustingScroll = false
+        }
+    }
+
+    const onWatchedScroll = () => {
+        if(isAdjustingScroll){
+            return
+        }
+        lastScrollAt = performance.now()
+        userScrolledSinceNewMessage = true
+        refreshScrollAnchor()
+    }
     const clearTrackedTouchTargets = () => {
         for(const t of trackedTouchTargets){
             t.removeEventListener('touchend', onTrackedTouchEnd)
@@ -155,9 +205,11 @@
         clearTrackedTouchTargets()
         touchActive = false
         lastScrollAt = performance.now()
+        refreshScrollAnchor()
     }
     const onTouchStart = (e: TouchEvent) => {
         touchActive = true
+        userScrolledSinceNewMessage = true
         // Touch Events dispatch touchend/touchcancel to the original touchstart
         // target even after that node is detached from the DOM (e.g. during
         // streaming updates), in which case it never bubbles to scrollWatchTarget.
@@ -177,12 +229,14 @@
         clearTrackedTouchTargets()
         touchActive = false
         lastScrollAt = performance.now()
+        refreshScrollAnchor()
     }
     const clearTouchActive = () => {
         if(touchActive){
             clearTrackedTouchTargets()
             touchActive = false
             lastScrollAt = performance.now()
+            refreshScrollAnchor()
         }
     }
 
@@ -196,6 +250,7 @@
             return
         }
         if(scrollWatchTarget){
+            scrollWatchTarget.style.overflowAnchor = ''
             scrollWatchTarget.removeEventListener('scroll', onWatchedScroll)
             scrollWatchTarget.removeEventListener('wheel', onWatchedScroll)
             scrollWatchTarget.removeEventListener('touchstart', onTouchStart)
@@ -207,7 +262,11 @@
         clearTrackedTouchTargets()
         scrollWatchTarget = target
         touchActive = false
+        currentAnchor = null
         if(target){
+            // Let our explicit top-anchor logic own scroll stability instead of
+            // fighting Chrome's native overflow-anchor in flex-col-reverse.
+            target.style.overflowAnchor = 'none'
             target.addEventListener('scroll', onWatchedScroll, { passive: true })
             target.addEventListener('wheel', onWatchedScroll, { passive: true })
             target.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -215,6 +274,7 @@
             target.addEventListener('touchcancel', onTouchEnd, { passive: true })
             window.addEventListener('blur', clearTouchActive)
             document.addEventListener('visibilitychange', clearTouchActive)
+            refreshScrollAnchor()
         }
     }
 
@@ -276,7 +336,8 @@
         if(!(target instanceof HTMLImageElement)){
             return
         }
-        rememberImgAspect(target)
+        const cw = scrollWatchTarget?.clientWidth ?? lastContainerWidth
+        rememberImgAspect(target, cw)
         const msgEl = target.closest('.chat-message-container') as HTMLElement | null
         if(!msgEl){
             return
@@ -290,6 +351,7 @@
                 scheduleSkipFlush(SETTLE_MS)
             }
         }
+        compensateScrollAnchor()
     }
 
     function setMediaWatching(on: boolean) {
@@ -307,20 +369,21 @@
             target.addEventListener('load', onMediaLoad, true)
             if(typeof MutationObserver !== 'undefined'){
                 imgMutationObserver = new MutationObserver((records) => {
+                    const cw = scrollWatchTarget?.clientWidth ?? lastContainerWidth
                     for(const record of records){
                         if(record.type === 'attributes'){
                             if(record.target instanceof HTMLImageElement){
-                                applyCachedImgAspect(record.target)
+                                applyCachedImgAspect(record.target, cw)
                             }
                             continue
                         }
                         for(const node of record.addedNodes){
                             if(node instanceof HTMLImageElement){
-                                applyCachedImgAspect(node)
+                                applyCachedImgAspect(node, cw)
                             }
                             else if(node instanceof Element){
                                 for(const img of node.querySelectorAll('img')){
-                                    applyCachedImgAspect(img)
+                                    applyCachedImgAspect(img, cw)
                                 }
                             }
                         }
@@ -394,13 +457,20 @@
 
     function onFarChange(entries: IntersectionObserverEntry[]) {
         let added = false
+        let revealed = false
+        const snapAnchor = (!touchActive && scrollWatchTarget && chatBody)
+            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
+            : null
         for(const entry of entries){
             const el = entry.target as HTMLElement
             if(entry.isIntersecting){
                 farElements.delete(el)
                 pendingSkip.delete(el)
-                el.style.contentVisibility = ''
-                el.style.containIntrinsicSize = ''
+                if(el.style.contentVisibility === 'auto'){
+                    el.style.contentVisibility = ''
+                    el.style.containIntrinsicSize = ''
+                    revealed = true
+                }
             }
             else{
                 farElements.add(el)
@@ -409,6 +479,9 @@
                     added = true
                 }
             }
+        }
+        if(revealed && snapAnchor){
+            compensateScrollAnchor(snapAnchor)
         }
         if(added){
             scheduleSkipFlush(SCROLL_IDLE_MS)
@@ -429,11 +502,16 @@
             if(typeof ResizeObserver !== 'undefined'){
                 itemResizeObserver = new ResizeObserver((entries) => {
                     const now = performance.now()
+                    let resizedVisible = false
                     for(const entry of entries){
                         const el = entry.target as HTMLElement
                         if(el.style.contentVisibility !== 'auto'){
                             lastChangedAt.set(el, now)
+                            resizedVisible = true
                         }
+                    }
+                    if(resizedVisible){
+                        compensateScrollAnchor()
                     }
                 })
                 for(const el of mountElements.values()){
@@ -513,6 +591,9 @@
         setFarObserving(progressive)
         setScrollWatching(progressive)
         setMediaWatching(true)
+        const prePassAnchor = (progressive && !touchActive && scrollWatchTarget && chatBody)
+            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
+            : null
         const busy = progressive && scrollBusy()
         const passStart = performance.now()
         let mountedThisPass = 0
@@ -579,7 +660,7 @@
                 !hashes.has(currentHash)
                 && activeStreamingMount
                 && activeStreamingMount.chatRoomId === currentChatRoomId
-                && activeStreamingMount.baseKey === baseKey
+                && (activeStreamingMount.baseKey === baseKey || activeStreamingMount.idx === i)
                 && hashes.has(activeStreamingMount.hash)
             ){
                 const oldHash = activeStreamingMount.hash;
@@ -593,6 +674,7 @@
                     mountElements.delete(oldHash);
                     mountElements.set(currentHash, el);
                     el.setAttribute('x-hashed', currentHash.toString());
+                    el.dataset.msgIdx = String(i);
                 }
             }
             const isLatestMessage = i === loadStart;
@@ -609,6 +691,7 @@
                 b.setAttribute('x-hashed', currentHash.toString());
                 b.classList.add('chat-message-container');
                 b.dataset.mountedAt = String(performance.now());
+                b.dataset.msgIdx = String(i);
                 const inst = mount(Chat, {
                     target: b,
                     props: {
@@ -662,10 +745,11 @@
                 activeStreamingMount = {
                     hash: currentHash,
                     baseKey,
+                    idx: i,
                     chatRoomId: currentChatRoomId,
                 };
             }
-            else if(activeStreamingMount && activeStreamingMount.chatRoomId === currentChatRoomId && activeStreamingMount.baseKey === baseKey){
+            else if(activeStreamingMount && activeStreamingMount.chatRoomId === currentChatRoomId && (activeStreamingMount.baseKey === baseKey || activeStreamingMount.idx === i)){
                 activeStreamingMount = null;
             }
             nextHash = currentHash;
@@ -697,6 +781,10 @@
         }
         hasDeferredMounts = deferred;
 
+        if(prePassAnchor && prePassAnchor.mode === 'pinned'){
+            compensateScrollAnchor(prePassAnchor)
+        }
+
         if(deferred){
             schedulePendingMounts()
         }
@@ -711,6 +799,10 @@
         if(skipTimer !== null){
             clearTimeout(skipTimer);
             skipTimer = null;
+        }
+        if(autoScrollTimer !== null){
+            clearTimeout(autoScrollTimer);
+            autoScrollTimer = null;
         }
         hasDeferredMounts = false;
         farObserver?.disconnect();
@@ -774,8 +866,16 @@
             const lastMsg = messages[messages.length - 1];
             if(lastMsg && lastMsg.role === 'char' && DBState.db.autoScrollToNewMessage){
                 if(wasAtBottom || DBState.db.alwaysScrollToNewMessage){
-                    setTimeout(() => {
-                        scrollLatestIntoChatScreen();
+                    if(autoScrollTimer !== null){
+                        clearTimeout(autoScrollTimer);
+                    }
+                    userScrolledSinceNewMessage = false;
+                    autoScrollTimer = setTimeout(() => {
+                        autoScrollTimer = null;
+                        if(!userScrolledSinceNewMessage){
+                            scrollLatestIntoChatScreen();
+                            refreshScrollAnchor();
+                        }
                     }, 700);
                 } else {
                     hasNewUnreadMessage = true;
