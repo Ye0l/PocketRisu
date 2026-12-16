@@ -121,4 +121,105 @@ describe('scrollAnchor', () => {
 
         container.remove()
     })
+
+    it('recovers anchored image during streaming re-render instead of jumping to message top', () => {
+        const container = document.createElement('div')
+        const chatBody = document.createElement('div')
+        container.appendChild(chatBody)
+        document.body.appendChild(container)
+
+        Object.defineProperty(container, 'scrollTop', { value: -600, writable: true })
+        Object.defineProperty(container, 'clientWidth', { value: 400 })
+        container.getBoundingClientRect = () => makeBox(0, 600)
+
+        const msg = document.createElement('div')
+        msg.className = 'chat-message-container'
+        msg.dataset.msgIdx = '10'
+        let msgTop = -450
+        msg.getBoundingClientRect = () => makeBox(msgTop, 1200)
+
+        const wrapper = document.createElement('div')
+        wrapper.className = 'chattext'
+        const innerDiv = document.createElement('div')
+        innerDiv.getBoundingClientRect = () => makeBox(msgTop, 1180)
+
+        const aboveP = document.createElement('p')
+        aboveP.textContent = 'Paragraph above the image'
+        aboveP.getBoundingClientRect = () => makeBox(-400, 120)
+
+        const imgP = document.createElement('p')
+        imgP.getBoundingClientRect = () => makeBox(-30, 260)
+        const img = document.createElement('img')
+        img.setAttribute('src', 'asset://runa_neutral.webp')
+        img.getBoundingClientRect = () => makeBox(-30, 260)
+        imgP.appendChild(img)
+
+        innerDiv.appendChild(aboveP)
+        innerDiv.appendChild(imgP)
+        wrapper.appendChild(innerDiv)
+        msg.appendChild(wrapper)
+        chatBody.appendChild(msg)
+
+        const anchor = captureScrollAnchor(container, chatBody)
+        expect(anchor.mode).toBe('pinned')
+        expect(anchor.blockEl).toBe(imgP)
+        expect(anchor.blockImgSrc).toBe('asset://runa_neutral.webp')
+        expect(anchor.offsetFromTop).toBe(-30)
+        expect(anchor.msgOffsetFromTop).toBe(-450)
+
+        // Streaming chunk re-renders inner DOM and grows bottom by 24px (shifting top up by -24px)
+        imgP.remove()
+        msgTop = -474
+        const newImgP = document.createElement('p')
+        newImgP.getBoundingClientRect = () => makeBox(-54, 260)
+        const newImg = document.createElement('img')
+        newImg.setAttribute('src', 'asset://runa_neutral.webp')
+        newImg.getBoundingClientRect = () => makeBox(-54, 260)
+        newImgP.appendChild(newImg)
+        innerDiv.appendChild(newImgP)
+
+        const delta = restoreScrollAnchor(container, chatBody, anchor)
+        expect(delta).toBe(-24)
+        expect(container.scrollTop).toBe(-624)
+
+        container.remove()
+    })
+
+    it('uses msgOffsetFromTop when falling back to msgEl after unmatched block removal', () => {
+        const container = document.createElement('div')
+        const chatBody = document.createElement('div')
+        container.appendChild(chatBody)
+        document.body.appendChild(container)
+
+        Object.defineProperty(container, 'scrollTop', { value: -500, writable: true })
+        Object.defineProperty(container, 'clientWidth', { value: 400 })
+        container.getBoundingClientRect = () => makeBox(0, 600)
+
+        const msg = document.createElement('div')
+        msg.className = 'chat-message-container'
+        msg.dataset.msgIdx = '11'
+        let msgTop = -420
+        msg.getBoundingClientRect = () => makeBox(msgTop, 1100)
+
+        const img = document.createElement('img')
+        img.setAttribute('src', 'blob:temp-1')
+        img.getBoundingClientRect = () => makeBox(10, 220)
+        msg.appendChild(img)
+        chatBody.appendChild(msg)
+
+        const anchor = captureScrollAnchor(container, chatBody)
+        expect(anchor.offsetFromTop).toBe(10)
+        expect(anchor.msgOffsetFromTop).toBe(-420)
+
+        // Detach image with a completely different replacement so fallback hits msgEl
+        img.remove()
+        msgTop = -440 // streaming grew bottom by 20px
+
+        const delta = restoreScrollAnchor(container, chatBody, anchor)
+        // Must compensate -20px, NOT (-440 - 10) = -450px!
+        expect(delta).toBe(-20)
+        expect(container.scrollTop).toBe(-520)
+
+        container.remove()
+    })
 })

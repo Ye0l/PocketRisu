@@ -157,6 +157,7 @@
     const trackedTouchTargets = new Set<EventTarget>()
     let currentAnchor: ScrollAnchor | null = null
     let isAdjustingScroll = false
+    let expectedScrollTop: number | null = null
     let userScrolledSinceNewMessage = false
     let autoScrollTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -175,17 +176,27 @@
         isAdjustingScroll = true
         const delta = restoreScrollAnchor(scrollWatchTarget, chatBody, anchor)
         if(delta !== 0){
+            expectedScrollTop = scrollWatchTarget.scrollTop
             requestAnimationFrame(() => {
                 isAdjustingScroll = false
+                expectedScrollTop = null
             })
         } else {
             isAdjustingScroll = false
+            expectedScrollTop = null
         }
     }
 
     const onWatchedScroll = () => {
         if(isAdjustingScroll){
-            return
+            const currentTop = scrollWatchTarget?.scrollTop
+            if(expectedScrollTop !== null && currentTop !== undefined && Math.abs(currentTop - expectedScrollTop) <= 1){
+                isAdjustingScroll = false
+                expectedScrollTop = null
+                return
+            }
+            isAdjustingScroll = false
+            expectedScrollTop = null
         }
         lastScrollAt = performance.now()
         userScrolledSinceNewMessage = true

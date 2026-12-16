@@ -4,15 +4,43 @@ export interface ScrollAnchor {
     msgEl: HTMLElement | null
     blockEl: HTMLElement | null
     blockTextSnippet: string
+    blockImgSrc: string
+    blockImgOccurrence: number
     offsetFromTop: number
+    msgOffsetFromTop: number
     containerWidth: number
 }
 
 const BOTTOM_THRESHOLD_PX = 48
+const LEAF_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, img'
 const BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, img, .chattext > div'
 
 function normalizeSnippet(text: string | null | undefined): string {
     return (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 36)
+}
+
+function getBlockImage(block: HTMLElement): HTMLImageElement | null {
+    if (block.tagName === 'IMG') {
+        return block as HTMLImageElement
+    }
+    return block.querySelector('img')
+}
+
+function getImgSrcKey(img: HTMLImageElement | null): string {
+    if (!img) return ''
+    return img.getAttribute('src') || img.currentSrc || ''
+}
+
+function findImgOccurrence(msgEl: HTMLElement, targetImg: HTMLImageElement, srcKey: string): number {
+    if (!srcKey) return 0
+    let idx = 0
+    for (const img of msgEl.querySelectorAll('img')) {
+        if (getImgSrcKey(img) === srcKey) {
+            if (img === targetImg) return idx
+            idx++
+        }
+    }
+    return 0
 }
 
 function isNearBottom(container: HTMLElement): boolean {
@@ -41,6 +69,11 @@ function findTopVisibleBlock(container: HTMLElement, msgEl: HTMLElement): HTMLEl
     const cTop = container.getBoundingClientRect().top
     const blocks = msgEl.querySelectorAll<HTMLElement>(BLOCK_SELECTOR)
     for (const block of blocks) {
+        // Skip wrapper `.chattext > div` elements that contain finer content blocks,
+        // otherwise the wrapper shadows the actual visible paragraph or image inside it.
+        if (block.tagName === 'DIV' && block.querySelector(LEAF_BLOCK_SELECTOR)) {
+            continue
+        }
         const rect = block.getBoundingClientRect()
         if (rect.height <= 0) continue
         if (rect.bottom > cTop + 4) {
@@ -59,7 +92,10 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
             msgEl: null,
             blockEl: null,
             blockTextSnippet: '',
+            blockImgSrc: '',
+            blockImgOccurrence: 0,
             offsetFromTop: 0,
+            msgOffsetFromTop: 0,
             containerWidth,
         }
     }
@@ -72,7 +108,10 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
             msgEl: null,
             blockEl: null,
             blockTextSnippet: '',
+            blockImgSrc: '',
+            blockImgOccurrence: 0,
             offsetFromTop: 0,
+            msgOffsetFromTop: 0,
             containerWidth,
         }
     }
@@ -82,6 +121,8 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
     const cTop = container.getBoundingClientRect().top
     const rawIdx = msgEl.dataset.msgIdx
     const parsedIdx = rawIdx !== undefined && rawIdx !== '' ? Number(rawIdx) : null
+    const blockImg = blockEl ? getBlockImage(blockEl) : null
+    const blockImgSrc = getImgSrcKey(blockImg)
 
     return {
         mode: 'pinned',
@@ -89,14 +130,17 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
         msgEl,
         blockEl,
         blockTextSnippet: blockEl ? normalizeSnippet(blockEl.textContent) : '',
+        blockImgSrc,
+        blockImgOccurrence: blockImg && blockImgSrc ? findImgOccurrence(msgEl, blockImg, blockImgSrc) : 0,
         offsetFromTop: target.getBoundingClientRect().top - cTop,
+        msgOffsetFromTop: msgEl.getBoundingClientRect().top - cTop,
         containerWidth,
     }
 }
 
-function resolveAnchorTarget(chatBody: HTMLElement, anchor: ScrollAnchor): HTMLElement | null {
+function resolveAnchorTarget(chatBody: HTMLElement, anchor: ScrollAnchor): { el: HTMLElement; expectedOffset: number } | null {
     if (anchor.blockEl && anchor.blockEl.isConnected) {
-        return anchor.blockEl
+        return { el: anchor.blockEl, expectedOffset: anchor.offsetFromTop }
     }
 
     const msgEl = (anchor.msgEl && anchor.msgEl.isConnected)
@@ -109,19 +153,40 @@ function resolveAnchorTarget(chatBody: HTMLElement, anchor: ScrollAnchor): HTMLE
         return null
     }
 
-    // Streaming end replaces raw `<span class="whitespace-pre-wrap">` with parsed Markdown blocks.
-    // Match the corresponding paragraph by text snippet when possible.
-    if (anchor.blockTextSnippet.length >= 6) {
-        const blocks = msgEl.querySelectorAll<HTMLElement>(BLOCK_SELECTOR)
-        for (const block of blocks) {
-            const snippet = normalizeSnippet(block.textContent)
-            if (snippet && (snippet.startsWith(anchor.blockTextSnippet.slice(0, 16)) || anchor.blockTextSnippet.startsWith(snippet.slice(0, 16)))) {
-                return block
+    // Streaming updates and streaming-end Markdown parsing replace inner DOM nodes.
+    // Match an anchored image by src + occurrence first (images have empty textContent).
+    if (anchor.blockImgSrc) {
+        let seen = 0
+        for (const img of msgEl.querySelectorAll('img')) {
+            if (getImgSrcKey(img) === anchor.blockImgSrc) {
+                if (seen === anchor.blockImgOccurrence) {
+                    const matched = (anchor.blockEl?.tagName === 'P' && img.parentElement?.tagName === 'P')
+                        ? img.parentElement
+                        : img
+                    return { el: matched, expectedOffset: anchor.offsetFromTop }
+                }
+                seen++
             }
         }
     }
 
-    return msgEl
+    // Match the corresponding text paragraph by snippet when possible.
+    if (anchor.blockTextSnippet.length >= 6) {
+        const blocks = msgEl.querySelectorAll<HTMLElement>(BLOCK_SELECTOR)
+        for (const block of blocks) {
+            if (block.tagName === 'DIV' && block.querySelector(LEAF_BLOCK_SELECTOR)) {
+                continue
+            }
+            const snippet = normalizeSnippet(block.textContent)
+            if (snippet && (snippet.startsWith(anchor.blockTextSnippet.slice(0, 16)) || anchor.blockTextSnippet.startsWith(snippet.slice(0, 16)))) {
+                return { el: block, expectedOffset: anchor.offsetFromTop }
+            }
+        }
+    }
+
+    // When falling back to msgEl itself, always compare against msgOffsetFromTop
+    // rather than a detached inner block's offsetFromTop (which would jump to message top).
+    return { el: msgEl, expectedOffset: anchor.msgOffsetFromTop }
 }
 
 /**
@@ -136,13 +201,13 @@ export function restoreScrollAnchor(
     if (!anchor || anchor.mode !== 'pinned') {
         return 0
     }
-    const target = resolveAnchorTarget(chatBody, anchor)
-    if (!target) {
+    const resolved = resolveAnchorTarget(chatBody, anchor)
+    if (!resolved) {
         return 0
     }
     const cTop = container.getBoundingClientRect().top
-    const currentOffset = target.getBoundingClientRect().top - cTop
-    const delta = currentOffset - anchor.offsetFromTop
+    const currentOffset = resolved.el.getBoundingClientRect().top - cTop
+    const delta = currentOffset - resolved.expectedOffset
     if (Math.abs(delta) <= 0.5) {
         return 0
     }
