@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { captureScrollAnchor, restoreScrollAnchor } from './scrollAnchor'
+import { captureScrollAnchor, restoreScrollAnchor, wasPulledUp } from './scrollAnchor'
 
 function makeBox(top: number, height: number, width = 400): DOMRect {
     return {
@@ -297,6 +297,36 @@ describe('scrollAnchor', () => {
         scene.shift = 66
         expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
         expect(anchor.userStep).toBe(-33)
+        scene.container.remove()
+    })
+
+    it('holds its place while content is replaced', () => {
+        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], 3000)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody)
+
+        // Everything is emptied: the browser pulls the view up to the new end.
+        scene.scrollHeight = 1600
+        scene.container.scrollTop = 1000
+        scene.shift = 700
+        expect(wasPulledUp(scene.container, anchor)).toBe(true)
+        restoreScrollAnchor(scene.container, scene.chatBody, anchor, false)
+
+        // The content is back, the view still further up: return to the paragraph.
+        scene.scrollHeight = 5000
+        scene.container.scrollTop = 1000
+        scene.shift = 2000
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor, false)).toBe(2000)
+        expect(scene.container.scrollTop).toBe(3000)
+        scene.container.remove()
+    })
+
+    it('tells scrolling up from being pulled up', () => {
+        const scene = makeScene(['First paragraph of it'], [20], 3000)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody)
+        scene.container.scrollTop = 2960
+        expect(wasPulledUp(scene.container, anchor)).toBe(false)
+        scene.container.scrollTop = 1800 // content already grown back
+        expect(wasPulledUp(scene.container, anchor)).toBe(true)
         scene.container.remove()
     })
 

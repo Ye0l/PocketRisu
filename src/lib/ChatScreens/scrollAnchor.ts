@@ -259,13 +259,36 @@ function userScrollSince(container: HTMLElement, anchor: ScrollAnchor): number {
     return Math.abs(stepIfAnchored - recent) < Math.abs(step - recent) ? stepIfAnchored : step
 }
 
-/** Moves a pinned anchor along with the user's scrolling since it was taken. */
-export function settleUserScroll(container: HTMLElement, anchor: ScrollAnchor): void {
+const PULL_MIN_PX = 300
+
+/**
+ * Whether scrollTop dropped because content got shorter rather than by
+ * scrolling: the view sits at the end of shorter content, or it went much
+ * further up in one step than the scrolling before it.
+ */
+export function wasPulledUp(container: HTMLElement, anchor: ScrollAnchor): boolean {
+    const step = container.scrollTop - anchor.scrollTop
+    if (step >= -1) {
+        return false
+    }
+    if (container.scrollHeight < anchor.scrollHeight - 1 && isNearBottom(container, 1)) {
+        return true
+    }
+    const recent = performance.now() - anchor.userStepAt < USER_STEP_TTL_MS ? Math.abs(anchor.userStep) : 0
+    return -step > Math.max(PULL_MIN_PX, recent * 4)
+}
+
+/**
+ * Moves a pinned anchor along with the user's scrolling since it was taken.
+ * `byUser` false: any change of scrollTop came from the content (the browser
+ * pulls it up when content gets shorter), so the anchor keeps its place.
+ */
+export function settleUserScroll(container: HTMLElement, anchor: ScrollAnchor, byUser = true): void {
     if (container.scrollTop === anchor.scrollTop) {
         // Any growth stays on record, to recognize the browser's reaction to it.
         return
     }
-    const userStep = userScrollSince(container, anchor)
+    const userStep = byUser ? userScrollSince(container, anchor) : 0
     anchor.offsetFromTop -= userStep
     anchor.msgOffsetFromTop -= userStep
     anchor.scrollTop = container.scrollTop
@@ -284,7 +307,8 @@ export function settleUserScroll(container: HTMLElement, anchor: ScrollAnchor): 
 export function restoreScrollAnchor(
     container: HTMLElement,
     chatBody: HTMLElement,
-    anchor: ScrollAnchor | null
+    anchor: ScrollAnchor | null,
+    byUser = true
 ): number {
     if (!anchor) {
         return 0
@@ -298,7 +322,7 @@ export function restoreScrollAnchor(
         anchor.scrollHeight = container.scrollHeight
         return container.scrollTop - from
     }
-    settleUserScroll(container, anchor)
+    settleUserScroll(container, anchor, byUser)
     const resolved = resolveAnchorTarget(chatBody, anchor)
     if (!resolved) {
         return 0

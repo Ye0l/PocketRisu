@@ -61,8 +61,8 @@
     import { createSimpleCharacter, DBState, selectedCharID, ReloadChatPointer } from 'src/ts/stores.svelte';
     import { chatFoldedStateMessageIndex } from 'src/ts/globalApi.svelte';
     import { get } from 'svelte/store';
-    import { scrollWithinContainer } from './scrollWithin';
-    import { captureScrollAnchor, restoreScrollAnchor, settleUserScroll, type ScrollAnchor } from './scrollAnchor';
+    import { lastScrollRequestAt, scrollWithinContainer } from './scrollWithin';
+    import { captureScrollAnchor, restoreScrollAnchor, settleUserScroll, wasPulledUp, type ScrollAnchor } from './scrollAnchor';
     
     const getCurrentChatRoomId = () => {
         const charId = get(selectedCharID);
@@ -183,6 +183,7 @@
         if(!progressive || !scrollWatchTarget || !chatBody){
             return
         }
+        notePulledUp()
         const previous = currentAnchor
         let movingUp = false
         if(previous?.mode === 'bottom'){
@@ -193,6 +194,11 @@
                 compensateScrollAnchor()
                 return
             }
+        }
+        else if(previous && !scrolledOnPurpose()){
+            // Keep holding the same place until the content is back.
+            compensateScrollAnchor(null, true)
+            return
         }
         else {
             // Content may have changed size since the last anchor without
@@ -221,16 +227,53 @@
 
     const nativeScrollAnchoring = typeof CSS !== 'undefined' && !!CSS.supports?.('overflow-anchor', 'auto')
 
-    // Content that is shorter for a moment while it re-renders pulls scrollTop
-    // up just like a user would, so leaving the bottom takes an actual input.
+    // Content gets shorter for a moment when it is replaced: a finished reply,
+    // a script redrawing every message, a message turning into its editor. The
+    // browser then pulls scrollTop up, just like a user scrolling. It is taken
+    // as the user's only after an input that scrolls, or if nothing changed.
     const INPUT_TTL_MS = 1500
-    const INPUT_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
+    const CONTENT_CHANGE_TTL_MS = 300
+    const INPUT_EVENTS = ['wheel', 'touchmove', 'keydown', 'input', 'pointerdown'] as const
     let lastInputAt = -Infinity
-    const onInput = () => { lastInputAt = performance.now() }
+    let lastContentChangeAt = -Infinity
+    const onInput = (e: Event) => {
+        // A press scrolls only on the scrollbar, which belongs to the scroller itself.
+        // The middle button starts autoscroll anywhere.
+        if(e.type !== 'pointerdown' || e.target === scrollWatchTarget || (e as PointerEvent).button === 1){
+            lastInputAt = performance.now()
+        }
+    }
+
+    // Content can also be replaced while the user is scrolling. Their input
+    // then does not count until it had time to come back.
+    const PULLED_UP_HOLD_MS = 400
+    let pulledUpUntil = -Infinity
+
+    function notePulledUp() {
+        const now = performance.now()
+        if(
+            scrollWatchTarget && currentAnchor
+            && now - lastContentChangeAt <= CONTENT_CHANGE_TTL_MS
+            && now - lastScrollRequestAt() >= INPUT_TTL_MS
+            && wasPulledUp(scrollWatchTarget, currentAnchor)
+        ){
+            pulledUpUntil = now + PULLED_UP_HOLD_MS
+            lastInputAt = -Infinity
+        }
+    }
+
+    function scrolledOnPurpose() {
+        const now = performance.now()
+        if(now < pulledUpUntil){
+            return false
+        }
+        return now - Math.max(lastInputAt, lastScrollRequestAt()) < INPUT_TTL_MS
+            || now - lastContentChangeAt > CONTENT_CHANGE_TTL_MS
+    }
 
     /** The user scrolled up from where the view followed the bottom. */
     function leftBottom(target: HTMLElement, anchor: ScrollAnchor) {
-        return (touchActive || performance.now() - lastInputAt < INPUT_TTL_MS)
+        return scrolledOnPurpose()
             && target.scrollTop < anchor.scrollTop - 1
             && target.scrollHeight - target.clientHeight - target.scrollTop > 1
     }
@@ -245,6 +288,7 @@
         if(!progressive || !scrollWatchTarget || !chatBody || !anchor){
             return
         }
+        notePulledUp()
         if(anchor.mode === 'bottom' && leftBottom(scrollWatchTarget, anchor)){
             // Scrolled up already, with the scroll event yet to be handled.
             if(anchor === currentAnchor){
@@ -253,11 +297,11 @@
             return
         }
         if(nativeScrollAnchoring && !laidOut && anchor.mode === 'pinned'){
-            settleUserScroll(scrollWatchTarget, anchor)
+            settleUserScroll(scrollWatchTarget, anchor, scrolledOnPurpose())
             return
         }
         isAdjustingScroll = true
-        const delta = restoreScrollAnchor(scrollWatchTarget, chatBody, anchor)
+        const delta = restoreScrollAnchor(scrollWatchTarget, chatBody, anchor, scrolledOnPurpose())
         if(delta !== 0){
             expectedScrollTop = scrollWatchTarget.scrollTop
             requestAnimationFrame(() => {
@@ -290,6 +334,9 @@
         if(!currentAnchor || (wasFollowing ? currentAnchor.mode === 'pinned' : currentAnchor.userStepAt >= now)){
             lastScrollAt = now
             userScrolledSinceNewMessage = true
+            if(now - lastInputAt < INPUT_TTL_MS){
+                lastInputAt = now // a fling outlasts the touch that started it
+            }
         }
     }
     const onWheel = (e: WheelEvent) => {
@@ -302,6 +349,7 @@
     }
     const clearTrackedTouchTargets = () => {
         for(const t of trackedTouchTargets){
+            t.removeEventListener('touchmove', onInput)
             t.removeEventListener('touchend', onTrackedTouchEnd)
             t.removeEventListener('touchcancel', onTrackedTouchEnd)
         }
@@ -319,13 +367,14 @@
     const onTouchStart = (e: TouchEvent) => {
         touchActive = true
         userScrolledSinceNewMessage = true
-        // Touch Events dispatch touchend/touchcancel to the original touchstart
+        // Touch Events dispatch touchmove/touchend/touchcancel to the original touchstart
         // target even after that node is detached from the DOM (e.g. during
         // streaming updates), in which case it never bubbles to scrollWatchTarget.
         for(const touch of Array.from(e.changedTouches)){
             const t = touch.target
             if(t && t !== scrollWatchTarget && !trackedTouchTargets.has(t)){
                 trackedTouchTargets.add(t)
+                t.addEventListener('touchmove', onInput, { passive: true })
                 t.addEventListener('touchend', onTrackedTouchEnd, { passive: true })
                 t.addEventListener('touchcancel', onTrackedTouchEnd, { passive: true })
             }
@@ -517,6 +566,9 @@
             target.addEventListener('load', onMediaLoad, true)
             if(typeof MutationObserver !== 'undefined'){
                 imgMutationObserver = new MutationObserver((records) => {
+                    if(records.some((record) => record.type === 'childList')){
+                        lastContentChangeAt = performance.now()
+                    }
                     const cw = scrollWatchTarget?.clientWidth ?? lastContainerWidth
                     for(const record of records){
                         if(record.type === 'attributes'){
@@ -659,6 +711,7 @@
                         }
                     }
                     if(resizedVisible){
+                        lastContentChangeAt = now
                         compensateScrollAnchor(null, true)
                     }
                 })
@@ -934,6 +987,10 @@
         }
         hasDeferredMounts = deferred;
 
+        if(mountedThisPass > 0 || toRemove.size > 0){
+            // The mutation observer only reports this after the pass.
+            lastContentChangeAt = performance.now()
+        }
         if(prePassAnchor){
             compensateScrollAnchor(prePassAnchor)
         }
@@ -992,7 +1049,6 @@
         const element = chatBody.firstElementChild as HTMLElement | null;
         const chatScreen = chatBody.parentElement;
         if(!element || !chatScreen) return;
-        onInput();
         scrollWithinContainer(element, chatScreen, { block: 'start', behavior: 'instant' });
     }
 
