@@ -62,7 +62,7 @@
     import { chatFoldedStateMessageIndex } from 'src/ts/globalApi.svelte';
     import { get } from 'svelte/store';
     import { scrollWithinContainer } from './scrollWithin';
-    import { captureScrollAnchor, restoreScrollAnchor, type ScrollAnchor } from './scrollAnchor';
+    import { captureScrollAnchor, restoreScrollAnchor, settleUserScroll, type ScrollAnchor } from './scrollAnchor';
     
     const getCurrentChatRoomId = () => {
         const charId = get(selectedCharID);
@@ -136,8 +136,8 @@
     // Mounting a message runs its whole display pipeline (scripts, markdown,
     // assets). Loading a page of older messages did all of them in one task,
     // which stalls scrolling; with `progressive` they are spread over frames,
-    // newest first. Older messages are added above the view, which does not
-    // move it in this bottom-anchored list.
+    // newest first. Older messages are added above the view; scroll anchoring
+    // keeps it in place (see scrollAnchor.ts).
     // A mount's own time is only part of its cost: its display pipeline and
     // the style and layout for its DOM follow in the same task. So besides
     // the time budget, a frame takes at most a couple of new messages.
@@ -161,29 +161,99 @@
     let userScrolledSinceNewMessage = false
     let autoScrollTimer: ReturnType<typeof setTimeout> | null = null
 
+    // A wheel turned up at the bottom: the scroll animation is about to start,
+    // and following new text now would cancel it.
+    const LEAVE_BOTTOM_MS = 300
+    let leavingBottomTimer: ReturnType<typeof setTimeout> | null = null
+
+    function setLeavingBottom(on: boolean) {
+        if(leavingBottomTimer !== null){
+            clearTimeout(leavingBottomTimer)
+            leavingBottomTimer = null
+        }
+        if(on){
+            leavingBottomTimer = setTimeout(() => {
+                leavingBottomTimer = null
+                refreshScrollAnchor()
+            }, LEAVE_BOTTOM_MS)
+        }
+    }
+
     function refreshScrollAnchor() {
         if(!progressive || !scrollWatchTarget || !chatBody){
             return
         }
-        // Content may have grown since the last anchor without having been
-        // compensated yet (a streamed update in the same frame as a scroll):
-        // settle that first, or the new anchor would accept the shift.
-        compensateScrollAnchor()
         const previous = currentAnchor
-        currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody, touchActive)
+        let movingUp = false
+        if(previous?.mode === 'bottom'){
+            // Growth alone leaves the view short of the new bottom: keep
+            // following it unless the user moved up.
+            movingUp = leftBottom(scrollWatchTarget, previous)
+            if(!movingUp && leavingBottomTimer === null){
+                compensateScrollAnchor()
+                return
+            }
+        }
+        else {
+            // Content may have changed size since the last anchor without
+            // having been compensated yet: settle that first, or the new
+            // anchor would accept the shift.
+            compensateScrollAnchor()
+            movingUp = !!previous && previous.userStep < 0
+        }
+        currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody,
+            leavingBottomTimer !== null && scrollWatchTarget.scrollTop > 0 ? -1
+            : touchActive || movingUp ? 1
+            : undefined)
         if(previous){
             currentAnchor.userStep = previous.userStep
             currentAnchor.userStepAt = previous.userStepAt
         }
     }
 
-    // Runs while a finger is on the chat too: a streaming reply grows below
-    // what is being read, and in this bottom-anchored list that pushes it up.
-    // The anchor knows the scroll position it was taken at, so only the
-    // growth is undone, never the finger's own movement.
-    function compensateScrollAnchor(anchorOverride?: ScrollAnchor | null) {
+    function followBottom() {
+        if(!progressive || !scrollWatchTarget || !chatBody){
+            return
+        }
+        currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody, Infinity)
+        compensateScrollAnchor()
+    }
+
+    const nativeScrollAnchoring = typeof CSS !== 'undefined' && !!CSS.supports?.('overflow-anchor', 'auto')
+
+    // Content that is shorter for a moment while it re-renders pulls scrollTop
+    // up just like a user would, so leaving the bottom takes an actual input.
+    const INPUT_TTL_MS = 1500
+    const INPUT_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
+    let lastInputAt = -Infinity
+    const onInput = () => { lastInputAt = performance.now() }
+
+    /** The user scrolled up from where the view followed the bottom. */
+    function leftBottom(target: HTMLElement, anchor: ScrollAnchor) {
+        return (touchActive || performance.now() - lastInputAt < INPUT_TTL_MS)
+            && target.scrollTop < anchor.scrollTop - 1
+            && target.scrollHeight - target.clientHeight - target.scrollTop > 1
+    }
+
+    // Runs while the chat is being scrolled too: the anchor knows the scroll
+    // position it was taken at, so the user's own movement is never undone.
+    // The browser's scroll anchoring acts once layout has run (`laidOut`, as
+    // in a resize observer). Correcting a pinned view before that would move
+    // it twice, and cut the running scroll animation short.
+    function compensateScrollAnchor(anchorOverride?: ScrollAnchor | null, laidOut = false) {
         const anchor = anchorOverride ?? currentAnchor
         if(!progressive || !scrollWatchTarget || !chatBody || !anchor){
+            return
+        }
+        if(anchor.mode === 'bottom' && leftBottom(scrollWatchTarget, anchor)){
+            // Scrolled up already, with the scroll event yet to be handled.
+            if(anchor === currentAnchor){
+                currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody, 1)
+            }
+            return
+        }
+        if(nativeScrollAnchoring && !laidOut && anchor.mode === 'pinned'){
+            settleUserScroll(scrollWatchTarget, anchor)
             return
         }
         isAdjustingScroll = true
@@ -211,6 +281,20 @@
             }
             isAdjustingScroll = false
             expectedScrollTop = null
+        }
+        const now = performance.now()
+        const wasFollowing = currentAnchor?.mode === 'bottom'
+        refreshScrollAnchor()
+        // Scroll anchoring moves scrollTop too, whenever something above the
+        // view changes size. That must not hold back pending messages.
+        if(!currentAnchor || (wasFollowing ? currentAnchor.mode === 'pinned' : currentAnchor.userStepAt >= now)){
+            lastScrollAt = now
+            userScrolledSinceNewMessage = true
+        }
+    }
+    const onWheel = (e: WheelEvent) => {
+        if(e.deltaY !== 0){
+            setLeavingBottom(e.deltaY < 0)
         }
         lastScrollAt = performance.now()
         userScrolledSinceNewMessage = true
@@ -270,18 +354,55 @@
         return touchActive || performance.now() - lastScrollAt < SCROLL_IDLE_MS
     }
 
+    // The list shares its scroller with the composer, panels and the greeting,
+    // and the scroller itself shrinks when a phone keyboard opens.
+    let boxObserver: ResizeObserver | null = null
+    let boxChildObserver: MutationObserver | null = null
+
+    function watchBoxes(target: HTMLElement) {
+        let height = target.clientHeight
+        boxObserver = new ResizeObserver(() => {
+            const lost = height - target.clientHeight
+            height = target.clientHeight
+            if(lost !== 0 && currentAnchor?.mode === 'pinned'){
+                // Keep the lower edge of the view in place, so the text above
+                // the composer stays visible when the keyboard opens.
+                target.scrollTop += lost
+                currentAnchor = captureScrollAnchor(target, chatBody)
+                return
+            }
+            compensateScrollAnchor(null, true)
+        })
+        const observeAll = () => {
+            boxObserver?.observe(target)
+            for(const child of target.children){
+                boxObserver?.observe(child)
+            }
+        }
+        observeAll()
+        boxChildObserver = new MutationObserver(observeAll)
+        boxChildObserver.observe(target, { childList: true })
+    }
+
     function setScrollWatching(on: boolean) {
         const target = on ? chatBody?.parentElement ?? null : null
         if(target === scrollWatchTarget){
             return
         }
         if(scrollWatchTarget){
-            scrollWatchTarget.style.overflowAnchor = ''
+            boxObserver?.disconnect()
+            boxObserver = null
+            boxChildObserver?.disconnect()
+            boxChildObserver = null
+            setLeavingBottom(false)
             scrollWatchTarget.removeEventListener('scroll', onWatchedScroll)
-            scrollWatchTarget.removeEventListener('wheel', onWatchedScroll)
+            scrollWatchTarget.removeEventListener('wheel', onWheel)
             scrollWatchTarget.removeEventListener('touchstart', onTouchStart)
             scrollWatchTarget.removeEventListener('touchend', onTouchEnd)
             scrollWatchTarget.removeEventListener('touchcancel', onTouchEnd)
+            for(const type of INPUT_EVENTS){
+                window.removeEventListener(type, onInput, true)
+            }
             window.removeEventListener('blur', clearTouchActive)
             document.removeEventListener('visibilitychange', clearTouchActive)
         }
@@ -290,16 +411,17 @@
         touchActive = false
         currentAnchor = null
         if(target){
-            // Let our explicit top-anchor logic own scroll stability instead of
-            // fighting Chrome's native overflow-anchor in flex-col-reverse.
-            target.style.overflowAnchor = 'none'
             target.addEventListener('scroll', onWatchedScroll, { passive: true })
-            target.addEventListener('wheel', onWatchedScroll, { passive: true })
+            target.addEventListener('wheel', onWheel, { passive: true })
             target.addEventListener('touchstart', onTouchStart, { passive: true })
             target.addEventListener('touchend', onTouchEnd, { passive: true })
             target.addEventListener('touchcancel', onTouchEnd, { passive: true })
+            for(const type of INPUT_EVENTS){
+                window.addEventListener(type, onInput, { capture: true, passive: true })
+            }
             window.addEventListener('blur', clearTouchActive)
             document.addEventListener('visibilitychange', clearTouchActive)
+            watchBoxes(target)
             refreshScrollAnchor()
         }
     }
@@ -485,7 +607,7 @@
         let added = false
         let revealed = false
         const snapAnchor = (scrollWatchTarget && chatBody)
-            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody, touchActive))
+            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
             : null
         for(const entry of entries){
             const el = entry.target as HTMLElement
@@ -537,7 +659,7 @@
                         }
                     }
                     if(resizedVisible){
-                        compensateScrollAnchor()
+                        compensateScrollAnchor(null, true)
                     }
                 })
                 for(const el of mountElements.values()){
@@ -617,8 +739,13 @@
         setFarObserving(progressive)
         setScrollWatching(progressive)
         setMediaWatching(true)
+        if(progressive && scrollWatchTarget && currentAnchor && scrollWatchTarget.scrollTop !== currentAnchor.scrollTop){
+            // This pass may come from a scroll event we have not handled yet:
+            // take the new position before anything is added.
+            onWatchedScroll()
+        }
         const prePassAnchor = (progressive && scrollWatchTarget && chatBody)
-            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody, touchActive))
+            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
             : null
         const busy = progressive && scrollBusy()
         const passStart = performance.now()
@@ -807,7 +934,7 @@
         }
         hasDeferredMounts = deferred;
 
-        if(prePassAnchor && prePassAnchor.mode === 'pinned'){
+        if(prePassAnchor){
             compensateScrollAnchor(prePassAnchor)
         }
 
@@ -865,6 +992,7 @@
         const element = chatBody.firstElementChild as HTMLElement | null;
         const chatScreen = chatBody.parentElement;
         if(!element || !chatScreen) return;
+        onInput();
         scrollWithinContainer(element, chatScreen, { block: 'start', behavior: 'instant' });
     }
 
@@ -886,6 +1014,9 @@
 
         const currentChatRoomId = getCurrentChatRoomId();
         const isSameChat = currentChatRoomId === previousChatRoomId;
+        if(!isSameChat){
+            followBottom();
+        }
 
         // Only auto-scroll if it's the same chat and new messages were added
         if(isSameChat && messages.length > previousLength){

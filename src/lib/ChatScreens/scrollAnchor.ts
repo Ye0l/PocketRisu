@@ -1,3 +1,10 @@
+// Scroll stability for the progressive chat, whose scroller counts scrollTop from
+// the top (`.top-origin` in styles.css). A streaming reply grows below the view
+// and needs nothing; growth above it is handled by the browser's own scroll
+// anchoring, which also carries running scroll animations along. This covers
+// what that leaves: following new text at the bottom, the very top of the
+// chat, and browsers without scroll anchoring.
+
 export interface ScrollAnchor {
     mode: 'bottom' | 'pinned'
     msgIdx: number | null
@@ -66,10 +73,12 @@ function findTextBlocks(msgEl: HTMLElement, anchorSnippet: string): HTMLElement[
     return matches
 }
 
+function bottomScrollTop(container: HTMLElement): number {
+    return Math.max(0, container.scrollHeight - container.clientHeight)
+}
+
 function isNearBottom(container: HTMLElement, threshold: number): boolean {
-    // In PocketRisu's `flex-col-reverse` scroller, scrollTop === 0 is the bottom
-    // and scrolling up makes scrollTop negative.
-    return Math.abs(container.scrollTop) <= threshold
+    return bottomScrollTop(container) - container.scrollTop <= threshold
 }
 
 function findTopVisibleMessage(container: HTMLElement, chatBody: HTMLElement): HTMLElement | null {
@@ -107,14 +116,14 @@ function findTopVisibleBlock(container: HTMLElement, msgEl: HTMLElement): HTMLEl
 }
 
 /**
- * `touching`: a finger is on the chat. The view then follows new text only at
- * the very bottom; anywhere else what is under the finger must stay there.
+ * `bottomThreshold`: how close to the bottom (px) the view counts as following
+ * new text. Negative: never, the user is about to leave the bottom.
  */
-export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElement, touching = false): ScrollAnchor {
+export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElement, bottomThreshold = BOTTOM_THRESHOLD_PX): ScrollAnchor {
     const containerWidth = container.clientWidth
     const scrollTop = container.scrollTop
     const scrollHeight = container.scrollHeight
-    if (isNearBottom(container, touching ? 1 : BOTTOM_THRESHOLD_PX)) {
+    if (isNearBottom(container, bottomThreshold)) {
         return {
             mode: 'bottom',
             msgIdx: null,
@@ -137,7 +146,7 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
     const msgEl = findTopVisibleMessage(container, chatBody)
     if (!msgEl) {
         return {
-            mode: 'bottom',
+            mode: 'pinned',
             msgIdx: null,
             msgEl: null,
             blockEl: null,
@@ -234,12 +243,10 @@ function resolveAnchorTarget(chatBody: HTMLElement, anchor: ScrollAnchor): { el:
 const USER_STEP_TTL_MS = 100
 
 /**
- * How far the user scrolled since the anchor was taken. scrollTop counts from
- * the bottom here, and content growth normally leaves it alone. But when the
- * growth lands while the compositor is scrolling (a finger or a fling), Chrome
- * can keep the distance from the top instead: scrollTop then jumps by the
- * growth, with the view already in place. That jump is not the user's, and
- * is told apart by which reading fits the scroll step just before it.
+ * How far the user scrolled since the anchor was taken. When content above the
+ * view grew, the browser's scroll anchoring moves scrollTop by the growth to
+ * keep the view in place. That is not the user's, and is told apart by which
+ * reading fits the scroll step just before it.
  */
 function userScrollSince(container: HTMLElement, anchor: ScrollAnchor): number {
     const step = container.scrollTop - anchor.scrollTop
@@ -248,12 +255,29 @@ function userScrollSince(container: HTMLElement, anchor: ScrollAnchor): number {
         return step
     }
     const recent = performance.now() - anchor.userStepAt < USER_STEP_TTL_MS ? anchor.userStep : 0
-    const stepIfTopKept = step + growth
-    return Math.abs(stepIfTopKept - recent) < Math.abs(step - recent) ? stepIfTopKept : step
+    const stepIfAnchored = step - growth
+    return Math.abs(stepIfAnchored - recent) < Math.abs(step - recent) ? stepIfAnchored : step
+}
+
+/** Moves a pinned anchor along with the user's scrolling since it was taken. */
+export function settleUserScroll(container: HTMLElement, anchor: ScrollAnchor): void {
+    if (container.scrollTop === anchor.scrollTop) {
+        // Any growth stays on record, to recognize the browser's reaction to it.
+        return
+    }
+    const userStep = userScrollSince(container, anchor)
+    anchor.offsetFromTop -= userStep
+    anchor.msgOffsetFromTop -= userStep
+    anchor.scrollTop = container.scrollTop
+    anchor.scrollHeight = container.scrollHeight
+    if (Math.abs(userStep) > 1.5) {
+        anchor.userStep = userStep
+        anchor.userStepAt = performance.now()
+    }
 }
 
 /**
- * Restores the viewport position to keep the captured anchor element at the same
+ * At the bottom, follows it; otherwise restores the viewport position to keep the captured anchor element at the same
  * visual offset from the container top, apart from scrolling done since it was
  * captured. Returns the applied scrollTop delta (px) and rebases the anchor on it.
  */
@@ -262,27 +286,27 @@ export function restoreScrollAnchor(
     chatBody: HTMLElement,
     anchor: ScrollAnchor | null
 ): number {
-    if (!anchor || anchor.mode !== 'pinned') {
+    if (!anchor) {
         return 0
     }
+    if (anchor.mode === 'bottom') {
+        const from = container.scrollTop
+        if (bottomScrollTop(container) - from > 0.5) {
+            container.scrollTop = bottomScrollTop(container)
+        }
+        anchor.scrollTop = container.scrollTop
+        anchor.scrollHeight = container.scrollHeight
+        return container.scrollTop - from
+    }
+    settleUserScroll(container, anchor)
     const resolved = resolveAnchorTarget(chatBody, anchor)
     if (!resolved) {
         return 0
     }
     const cTop = container.getBoundingClientRect().top
     const currentOffset = resolved.el.getBoundingClientRect().top - cTop
-    const userStep = userScrollSince(container, anchor)
     const before = container.scrollTop
-    const delta = currentOffset - (resolved.expectedOffset - userStep)
-    // Rebase on the current scroll position, where the user's part is settled.
-    anchor.offsetFromTop -= userStep
-    anchor.msgOffsetFromTop -= userStep
-    anchor.scrollTop = before
-    anchor.scrollHeight = container.scrollHeight
-    if (userStep !== 0) {
-        anchor.userStep = userStep
-        anchor.userStepAt = performance.now()
-    }
+    const delta = currentOffset - resolved.expectedOffset
     if (Math.abs(delta) <= 0.5) {
         return 0
     }

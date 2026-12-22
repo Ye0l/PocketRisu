@@ -20,13 +20,16 @@ describe('scrollAnchor', () => {
         const container = document.createElement('div')
         const chatBody = document.createElement('div')
         container.appendChild(chatBody)
-        Object.defineProperty(container, 'scrollTop', { value: -20, writable: true })
+        Object.defineProperty(container, 'scrollTop', { value: 4380, writable: true })
+        Object.defineProperty(container, 'scrollHeight', { value: 5000 })
+        Object.defineProperty(container, 'clientHeight', { value: 600 })
         Object.defineProperty(container, 'clientWidth', { value: 400 })
         container.getBoundingClientRect = () => makeBox(0, 600)
 
         const anchor = captureScrollAnchor(container, chatBody)
         expect(anchor.mode).toBe('bottom')
-        expect(restoreScrollAnchor(container, chatBody, anchor)).toBe(0)
+        // ... and goes to the very bottom from there
+        expect(restoreScrollAnchor(container, chatBody, anchor)).toBe(20)
     })
 
     it('pins top-most visible paragraph and compensates scrollTop when layout shifts', () => {
@@ -35,7 +38,9 @@ describe('scrollAnchor', () => {
         container.appendChild(chatBody)
         document.body.appendChild(container)
 
-        Object.defineProperty(container, 'scrollTop', { value: -500, writable: true })
+        Object.defineProperty(container, 'scrollTop', { value: 1000, writable: true })
+        Object.defineProperty(container, 'scrollHeight', { value: 5000 })
+        Object.defineProperty(container, 'clientHeight', { value: 600 })
         Object.defineProperty(container, 'clientWidth', { value: 400 })
         container.getBoundingClientRect = () => makeBox(100, 600)
 
@@ -75,7 +80,7 @@ describe('scrollAnchor', () => {
         p2Top = 360
         const delta = restoreScrollAnchor(container, chatBody, anchor)
         expect(delta).toBe(240)
-        expect(container.scrollTop).toBe(-260) // -500 + 240
+        expect(container.scrollTop).toBe(1240)
 
         container.remove()
     })
@@ -86,7 +91,9 @@ describe('scrollAnchor', () => {
         container.appendChild(chatBody)
         document.body.appendChild(container)
 
-        Object.defineProperty(container, 'scrollTop', { value: -300, writable: true })
+        Object.defineProperty(container, 'scrollTop', { value: 1000, writable: true })
+        Object.defineProperty(container, 'scrollHeight', { value: 5000 })
+        Object.defineProperty(container, 'clientHeight', { value: 600 })
         Object.defineProperty(container, 'clientWidth', { value: 400 })
         container.getBoundingClientRect = () => makeBox(0, 600)
 
@@ -117,7 +124,7 @@ describe('scrollAnchor', () => {
 
         const delta = restoreScrollAnchor(container, chatBody, anchor)
         expect(delta).toBe(160)
-        expect(container.scrollTop).toBe(-140) // -300 + 160
+        expect(container.scrollTop).toBe(1160)
 
         container.remove()
     })
@@ -128,7 +135,9 @@ describe('scrollAnchor', () => {
         container.appendChild(chatBody)
         document.body.appendChild(container)
 
-        Object.defineProperty(container, 'scrollTop', { value: -600, writable: true })
+        Object.defineProperty(container, 'scrollTop', { value: 1000, writable: true })
+        Object.defineProperty(container, 'scrollHeight', { value: 5000 })
+        Object.defineProperty(container, 'clientHeight', { value: 600 })
         Object.defineProperty(container, 'clientWidth', { value: 400 })
         container.getBoundingClientRect = () => makeBox(0, 600)
 
@@ -167,7 +176,7 @@ describe('scrollAnchor', () => {
         expect(anchor.offsetFromTop).toBe(-30)
         expect(anchor.msgOffsetFromTop).toBe(-450)
 
-        // Streaming chunk re-renders inner DOM and grows bottom by 24px (shifting top up by -24px)
+        // Streaming chunk re-renders inner DOM and the content above gets 24px shorter
         imgP.remove()
         msgTop = -474
         const newImgP = document.createElement('p')
@@ -180,7 +189,7 @@ describe('scrollAnchor', () => {
 
         const delta = restoreScrollAnchor(container, chatBody, anchor)
         expect(delta).toBe(-24)
-        expect(container.scrollTop).toBe(-624)
+        expect(container.scrollTop).toBe(976)
 
         container.remove()
     })
@@ -191,7 +200,9 @@ describe('scrollAnchor', () => {
         container.appendChild(chatBody)
         document.body.appendChild(container)
 
-        Object.defineProperty(container, 'scrollTop', { value: -500, writable: true })
+        Object.defineProperty(container, 'scrollTop', { value: 1000, writable: true })
+        Object.defineProperty(container, 'scrollHeight', { value: 5000 })
+        Object.defineProperty(container, 'clientHeight', { value: 600 })
         Object.defineProperty(container, 'clientWidth', { value: 400 })
         container.getBoundingClientRect = () => makeBox(0, 600)
 
@@ -213,12 +224,12 @@ describe('scrollAnchor', () => {
 
         // Detach image with a completely different replacement so fallback hits msgEl
         img.remove()
-        msgTop = -440 // streaming grew bottom by 20px
+        msgTop = -440 // content above got 20px shorter
 
         const delta = restoreScrollAnchor(container, chatBody, anchor)
         // Must compensate -20px, NOT (-440 - 10) = -450px!
         expect(delta).toBe(-20)
-        expect(container.scrollTop).toBe(-520)
+        expect(container.scrollTop).toBe(980)
 
         container.remove()
     })
@@ -235,7 +246,7 @@ describe('scrollAnchor', () => {
         Object.defineProperty(container, 'scrollTop', { value: scrollTop, writable: true })
         Object.defineProperty(container, 'clientWidth', { value: 400 })
         container.getBoundingClientRect = () => makeBox(0, 600)
-        const scene = { container, chatBody, msg, shift: 0, render: () => {
+        const scene = { container, chatBody, msg, shift: 0, scrollHeight: 5000, render: () => {
             msg.replaceChildren(...texts.map((text, i) => {
                 const p = document.createElement('p')
                 p.textContent = text
@@ -243,6 +254,8 @@ describe('scrollAnchor', () => {
                 return p
             }))
         } }
+        Object.defineProperty(container, 'scrollHeight', { get: () => scene.scrollHeight })
+        Object.defineProperty(container, 'clientHeight', { value: 600 })
         msg.className = 'chat-message-container'
         msg.dataset.msgIdx = '3'
         msg.getBoundingClientRect = () => makeBox(tops[0] + scene.shift, 1000)
@@ -250,61 +263,57 @@ describe('scrollAnchor', () => {
         return scene
     }
 
-    it('undoes only the growth when the user scrolled in the meantime', () => {
-        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], -500)
-        const anchor = captureScrollAnchor(scene.container, scene.chatBody, true)
+    it('undoes only the shift when the user scrolled in the meantime', () => {
+        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], 500)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody)
 
-        // The finger scrolls up by 30px (content +30) while the reply grows by 50px (content -50).
-        scene.container.scrollTop = -530
-        scene.shift = 30 - 50
-        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-50)
-        expect(scene.container.scrollTop).toBe(-580)
+        // The finger scrolls up by 30px while content above grows by 50px.
+        scene.container.scrollTop = 470
+        scene.shift = 30 + 50
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(50)
+        expect(scene.container.scrollTop).toBe(520)
 
-        // Content is back where the finger put it: nothing left to correct.
+        // Content is where the finger put it: nothing left to correct.
         scene.shift = 30
         expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
         scene.container.remove()
     })
 
-    it('does not correct twice when the browser already kept the view in place', () => {
-        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], -500)
-        let scrollHeight = 5000
-        Object.defineProperty(scene.container, 'scrollHeight', { get: () => scrollHeight })
-        const anchor = captureScrollAnchor(scene.container, scene.chatBody, true)
-
-        // Finger moves 2px; the reply grows 58px and scrollTop moved along with it.
-        scrollHeight += 58
-        scene.container.scrollTop = -560
-        scene.shift = 2
+    it('does not take the browser\'s scroll anchoring for the user\'s scrolling', () => {
+        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], 500)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody)
+        // An image above loads (+220); the browser adds it to scrollTop. View unchanged.
+        scene.scrollHeight += 220
+        scene.container.scrollTop = 720
         expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
+        expect(anchor.userStepAt).toBe(0)
 
-        // The usual case right after: scrollTop only has the finger's 2px.
-        scrollHeight += 58
-        scene.container.scrollTop = -562
-        scene.shift = 4 - 58
-        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-58)
+        // Same while the wheel scrolls up by 33px a frame.
+        scene.container.scrollTop = 687
+        scene.shift = 33
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
+        scene.scrollHeight += 220
+        scene.container.scrollTop = 687 - 33 + 220
+        scene.shift = 66
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
+        expect(anchor.userStep).toBe(-33)
         scene.container.remove()
     })
 
-    it('takes a fast fling as the user\'s scrolling even when it matches the growth', () => {
-        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], -500)
-        let scrollHeight = 5000
-        Object.defineProperty(scene.container, 'scrollHeight', { get: () => scrollHeight })
+    it('follows new text at the bottom', () => {
+        const scene = makeScene(['First paragraph of it'], [20], 4400)
         const anchor = captureScrollAnchor(scene.container, scene.chatBody)
-        scene.container.scrollTop = -560
-        scene.shift = 60
+        expect(anchor.mode).toBe('bottom')
+        scene.scrollHeight += 58
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(58)
         expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
-        scrollHeight += 58
-        scene.container.scrollTop = -620
-        scene.shift = 120 - 58
-        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-58)
         scene.container.remove()
     })
 
     it('finds the same one of several paragraphs that start alike', () => {
         const text = 'She looked at the river again.'
-        const scene = makeScene([text, text, text], [-200, 20, 120], -500)
-        const anchor = captureScrollAnchor(scene.container, scene.chatBody, true)
+        const scene = makeScene([text, text, text], [-200, 20, 120], 500)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody)
         expect(anchor.blockTextOccurrence).toBe(1)
 
         scene.shift = -24
@@ -313,12 +322,13 @@ describe('scrollAnchor', () => {
         scene.container.remove()
     })
 
-    it('follows new text near the bottom, but under a finger only at the very bottom', () => {
-        const scene = makeScene(['First paragraph of it'], [20], -20)
+    it('counts as the bottom within the given distance', () => {
+        const scene = makeScene(['First paragraph of it'], [20], 4380) // 20px short
         expect(captureScrollAnchor(scene.container, scene.chatBody).mode).toBe('bottom')
-        expect(captureScrollAnchor(scene.container, scene.chatBody, true).mode).toBe('pinned')
-        scene.container.scrollTop = 0
-        expect(captureScrollAnchor(scene.container, scene.chatBody, true).mode).toBe('bottom')
+        expect(captureScrollAnchor(scene.container, scene.chatBody, 1).mode).toBe('pinned')
+        scene.container.scrollTop = 4400
+        expect(captureScrollAnchor(scene.container, scene.chatBody, 1).mode).toBe('bottom')
+        expect(captureScrollAnchor(scene.container, scene.chatBody, -1).mode).toBe('pinned')
         scene.container.remove()
     })
 })

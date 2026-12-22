@@ -82,6 +82,8 @@ import { isMobile } from 'src/ts/platform'
     // Screenshots and jumps to a message need the messages in the DOM at once,
     // so progressive rendering pauses for them.
     let screenshotInProgress = $state(false)
+    // The scroll origin stays put through those pauses.
+    let chatTopOrigin = $derived(!!DBState.db.chatProgressiveRender)
     let chatProgressive = $derived(!!DBState.db.chatProgressiveRender && !screenshotInProgress && !isScrollingToMessage)
     let { openModuleList = $bindable(false), openChatList = $bindable(false), customStyle = '' }: Props = $props();
     let currentCharacter = $derived(DBState.db.characters[$selectedCharID])
@@ -1384,6 +1386,7 @@ import { isMobile } from 'src/ts/platform'
              resizes, and the sticky composer inside this col-reverse scroller gets misanchored
              (bar floats up with a gap below). PWA/standalone has no URL bar, hence unaffected. -->
         <div class="h-full w-full flex flex-col-reverse overflow-y-auto overscroll-y-contain relative default-chat-screen"
+            class:top-origin={chatTopOrigin}
             class:nodeonly-standard={DBState.db.theme === ''}
             class:no-chat-width-wide={DBState.db.theme === '' && DBState.db.nodeOnlyStandardChatWidth === 'wide'}
             class:no-chat-width-full={DBState.db.theme === '' && DBState.db.nodeOnlyStandardChatWidth === 'full'}
@@ -1392,7 +1395,7 @@ import { isMobile } from 'src/ts/platform'
                 bumpScrollNav()
             }
             //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here
-            const scrolled = (e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop)
+            const scrolled = chatTopOrigin ? e.target.scrollTop : (e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop)
             // Progressive rendering loads the next page well before the top, as
             // it takes a few frames to mount.
             //@ts-expect-error clientHeight doesn't exist on EventTarget, but target is HTMLElement here

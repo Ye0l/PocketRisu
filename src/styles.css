@@ -481,6 +481,26 @@ body {
   }
 }
 
+/* Progressive rendering scrolls from the top: same picture as the reversed
+   column (first child at the bottom), but scrollTop counts from the top, as
+   Chrome's own scroll animations and flings do. With a reversed column they
+   disagree, and content that changes size while the chat is scrolling throws
+   the view off by that size. */
+.default-chat-screen.top-origin { flex-direction: column; }
+.default-chat-screen.top-origin::before { content: ''; flex: 1 0 0px; order: -100; }
+.default-chat-screen.top-origin > :nth-child(1) { order: -1; }
+.default-chat-screen.top-origin > :nth-child(2) { order: -2; }
+.default-chat-screen.top-origin > :nth-child(3) { order: -3; }
+.default-chat-screen.top-origin > :nth-child(4) { order: -4; }
+.default-chat-screen.top-origin > :nth-child(5) { order: -5; }
+.default-chat-screen.top-origin > :nth-child(6) { order: -6; }
+.default-chat-screen.top-origin > :nth-child(7) { order: -7; }
+.default-chat-screen.top-origin > :nth-child(8) { order: -8; }
+.default-chat-screen.top-origin > :nth-child(9) { order: -9; }
+.default-chat-screen.top-origin > :nth-child(10) { order: -10; }
+.default-chat-screen.top-origin > :nth-child(11) { order: -11; }
+.default-chat-screen.top-origin > :nth-child(12) { order: -12; }
+
 /* Touch devices: the chat scroller's scrollbar spans the container's full height,
    so its thumb rides right beside the sticky composer — and since a tap counts as
    hover, it lingers there. Mobile scrolls by touch (plus the optional scroll-nav
