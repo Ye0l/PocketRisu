@@ -8,6 +8,14 @@ export interface ScrollAnchor {
     blockImgOccurrence: number
     offsetFromTop: number
     msgOffsetFromTop: number
+    /** Scroll position the offsets were taken at, so scrolling since then is not mistaken for a shift. */
+    scrollTop: number
+    scrollHeight: number
+    /** The user's latest scroll step (px) and when it was seen. */
+    userStep: number
+    userStepAt: number
+    /** Which of the blocks starting with `blockTextSnippet` the anchor is. */
+    blockTextOccurrence: number
     containerWidth: number
 }
 
@@ -43,10 +51,25 @@ function findImgOccurrence(msgEl: HTMLElement, targetImg: HTMLImageElement, srcK
     return 0
 }
 
-function isNearBottom(container: HTMLElement): boolean {
+/** Blocks of a message that carry the given text, in document order. */
+function findTextBlocks(msgEl: HTMLElement, anchorSnippet: string): HTMLElement[] {
+    const matches: HTMLElement[] = []
+    for (const block of msgEl.querySelectorAll<HTMLElement>(BLOCK_SELECTOR)) {
+        if (block.tagName === 'DIV' && block.querySelector(LEAF_BLOCK_SELECTOR)) {
+            continue
+        }
+        const snippet = normalizeSnippet(block.textContent)
+        if (snippet && (snippet.startsWith(anchorSnippet.slice(0, 16)) || anchorSnippet.startsWith(snippet.slice(0, 16)))) {
+            matches.push(block)
+        }
+    }
+    return matches
+}
+
+function isNearBottom(container: HTMLElement, threshold: number): boolean {
     // In PocketRisu's `flex-col-reverse` scroller, scrollTop === 0 is the bottom
     // and scrolling up makes scrollTop negative.
-    return Math.abs(container.scrollTop) <= BOTTOM_THRESHOLD_PX
+    return Math.abs(container.scrollTop) <= threshold
 }
 
 function findTopVisibleMessage(container: HTMLElement, chatBody: HTMLElement): HTMLElement | null {
@@ -83,9 +106,15 @@ function findTopVisibleBlock(container: HTMLElement, msgEl: HTMLElement): HTMLEl
     return null
 }
 
-export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElement): ScrollAnchor {
+/**
+ * `touching`: a finger is on the chat. The view then follows new text only at
+ * the very bottom; anywhere else what is under the finger must stay there.
+ */
+export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElement, touching = false): ScrollAnchor {
     const containerWidth = container.clientWidth
-    if (isNearBottom(container)) {
+    const scrollTop = container.scrollTop
+    const scrollHeight = container.scrollHeight
+    if (isNearBottom(container, touching ? 1 : BOTTOM_THRESHOLD_PX)) {
         return {
             mode: 'bottom',
             msgIdx: null,
@@ -96,6 +125,11 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
             blockImgOccurrence: 0,
             offsetFromTop: 0,
             msgOffsetFromTop: 0,
+            scrollTop,
+            scrollHeight,
+            userStep: 0,
+            userStepAt: 0,
+            blockTextOccurrence: 0,
             containerWidth,
         }
     }
@@ -112,6 +146,11 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
             blockImgOccurrence: 0,
             offsetFromTop: 0,
             msgOffsetFromTop: 0,
+            scrollTop,
+            scrollHeight,
+            userStep: 0,
+            userStepAt: 0,
+            blockTextOccurrence: 0,
             containerWidth,
         }
     }
@@ -123,17 +162,25 @@ export function captureScrollAnchor(container: HTMLElement, chatBody: HTMLElemen
     const parsedIdx = rawIdx !== undefined && rawIdx !== '' ? Number(rawIdx) : null
     const blockImg = blockEl ? getBlockImage(blockEl) : null
     const blockImgSrc = getImgSrcKey(blockImg)
+    const blockTextSnippet = blockEl ? normalizeSnippet(blockEl.textContent) : ''
 
     return {
         mode: 'pinned',
         msgIdx: parsedIdx !== null && Number.isFinite(parsedIdx) ? parsedIdx : null,
         msgEl,
         blockEl,
-        blockTextSnippet: blockEl ? normalizeSnippet(blockEl.textContent) : '',
+        blockTextSnippet,
         blockImgSrc,
         blockImgOccurrence: blockImg && blockImgSrc ? findImgOccurrence(msgEl, blockImg, blockImgSrc) : 0,
         offsetFromTop: target.getBoundingClientRect().top - cTop,
         msgOffsetFromTop: msgEl.getBoundingClientRect().top - cTop,
+        scrollTop,
+        scrollHeight,
+        userStep: 0,
+        userStepAt: 0,
+        blockTextOccurrence: blockEl && blockTextSnippet
+            ? Math.max(0, findTextBlocks(msgEl, blockTextSnippet).indexOf(blockEl))
+            : 0,
         containerWidth,
     }
 }
@@ -172,15 +219,10 @@ function resolveAnchorTarget(chatBody: HTMLElement, anchor: ScrollAnchor): { el:
 
     // Match the corresponding text paragraph by snippet when possible.
     if (anchor.blockTextSnippet.length >= 6) {
-        const blocks = msgEl.querySelectorAll<HTMLElement>(BLOCK_SELECTOR)
-        for (const block of blocks) {
-            if (block.tagName === 'DIV' && block.querySelector(LEAF_BLOCK_SELECTOR)) {
-                continue
-            }
-            const snippet = normalizeSnippet(block.textContent)
-            if (snippet && (snippet.startsWith(anchor.blockTextSnippet.slice(0, 16)) || anchor.blockTextSnippet.startsWith(snippet.slice(0, 16)))) {
-                return { el: block, expectedOffset: anchor.offsetFromTop }
-            }
+        const blocks = findTextBlocks(msgEl, anchor.blockTextSnippet)
+        const block = blocks[anchor.blockTextOccurrence] ?? blocks[blocks.length - 1]
+        if (block) {
+            return { el: block, expectedOffset: anchor.offsetFromTop }
         }
     }
 
@@ -189,9 +231,31 @@ function resolveAnchorTarget(chatBody: HTMLElement, anchor: ScrollAnchor): { el:
     return { el: msgEl, expectedOffset: anchor.msgOffsetFromTop }
 }
 
+const USER_STEP_TTL_MS = 100
+
+/**
+ * How far the user scrolled since the anchor was taken. scrollTop counts from
+ * the bottom here, and content growth normally leaves it alone. But when the
+ * growth lands while the compositor is scrolling (a finger or a fling), Chrome
+ * can keep the distance from the top instead: scrollTop then jumps by the
+ * growth, with the view already in place. That jump is not the user's, and
+ * is told apart by which reading fits the scroll step just before it.
+ */
+function userScrollSince(container: HTMLElement, anchor: ScrollAnchor): number {
+    const step = container.scrollTop - anchor.scrollTop
+    const growth = container.scrollHeight - anchor.scrollHeight
+    if (step === 0 || growth === 0) {
+        return step
+    }
+    const recent = performance.now() - anchor.userStepAt < USER_STEP_TTL_MS ? anchor.userStep : 0
+    const stepIfTopKept = step + growth
+    return Math.abs(stepIfTopKept - recent) < Math.abs(step - recent) ? stepIfTopKept : step
+}
+
 /**
  * Restores the viewport position to keep the captured anchor element at the same
- * visual offset from the container top. Returns the applied scrollTop delta (px).
+ * visual offset from the container top, apart from scrolling done since it was
+ * captured. Returns the applied scrollTop delta (px) and rebases the anchor on it.
  */
 export function restoreScrollAnchor(
     container: HTMLElement,
@@ -207,10 +271,24 @@ export function restoreScrollAnchor(
     }
     const cTop = container.getBoundingClientRect().top
     const currentOffset = resolved.el.getBoundingClientRect().top - cTop
-    const delta = currentOffset - resolved.expectedOffset
+    const userStep = userScrollSince(container, anchor)
+    const before = container.scrollTop
+    const delta = currentOffset - (resolved.expectedOffset - userStep)
+    // Rebase on the current scroll position, where the user's part is settled.
+    anchor.offsetFromTop -= userStep
+    anchor.msgOffsetFromTop -= userStep
+    anchor.scrollTop = before
+    anchor.scrollHeight = container.scrollHeight
+    if (userStep !== 0) {
+        anchor.userStep = userStep
+        anchor.userStepAt = performance.now()
+    }
     if (Math.abs(delta) <= 0.5) {
         return 0
     }
-    container.scrollTop += delta
-    return delta
+    container.scrollTop = before + delta
+    // The browser may clamp or round the write: go by what was applied.
+    const applied = container.scrollTop - before
+    anchor.scrollTop += applied
+    return applied
 }

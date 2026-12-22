@@ -162,15 +162,28 @@
     let autoScrollTimer: ReturnType<typeof setTimeout> | null = null
 
     function refreshScrollAnchor() {
-        if(!progressive || !scrollWatchTarget || !chatBody || isAdjustingScroll){
+        if(!progressive || !scrollWatchTarget || !chatBody){
             return
         }
-        currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody)
+        // Content may have grown since the last anchor without having been
+        // compensated yet (a streamed update in the same frame as a scroll):
+        // settle that first, or the new anchor would accept the shift.
+        compensateScrollAnchor()
+        const previous = currentAnchor
+        currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody, touchActive)
+        if(previous){
+            currentAnchor.userStep = previous.userStep
+            currentAnchor.userStepAt = previous.userStepAt
+        }
     }
 
+    // Runs while a finger is on the chat too: a streaming reply grows below
+    // what is being read, and in this bottom-anchored list that pushes it up.
+    // The anchor knows the scroll position it was taken at, so only the
+    // growth is undone, never the finger's own movement.
     function compensateScrollAnchor(anchorOverride?: ScrollAnchor | null) {
         const anchor = anchorOverride ?? currentAnchor
-        if(!progressive || !scrollWatchTarget || !chatBody || !anchor || touchActive){
+        if(!progressive || !scrollWatchTarget || !chatBody || !anchor){
             return
         }
         isAdjustingScroll = true
@@ -189,6 +202,7 @@
 
     const onWatchedScroll = () => {
         if(isAdjustingScroll){
+            // The scroll event of our own correction.
             const currentTop = scrollWatchTarget?.scrollTop
             if(expectedScrollTop !== null && currentTop !== undefined && Math.abs(currentTop - expectedScrollTop) <= 1){
                 isAdjustingScroll = false
@@ -232,6 +246,7 @@
                 t.addEventListener('touchcancel', onTrackedTouchEnd, { passive: true })
             }
         }
+        refreshScrollAnchor()
     }
     const onTouchEnd = (e: TouchEvent) => {
         if(e.touches.length > 0){
@@ -469,8 +484,8 @@
     function onFarChange(entries: IntersectionObserverEntry[]) {
         let added = false
         let revealed = false
-        const snapAnchor = (!touchActive && scrollWatchTarget && chatBody)
-            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
+        const snapAnchor = (scrollWatchTarget && chatBody)
+            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody, touchActive))
             : null
         for(const entry of entries){
             const el = entry.target as HTMLElement
@@ -602,8 +617,8 @@
         setFarObserving(progressive)
         setScrollWatching(progressive)
         setMediaWatching(true)
-        const prePassAnchor = (progressive && !touchActive && scrollWatchTarget && chatBody)
-            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
+        const prePassAnchor = (progressive && scrollWatchTarget && chatBody)
+            ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody, touchActive))
             : null
         const busy = progressive && scrollBusy()
         const passStart = performance.now()

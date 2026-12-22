@@ -222,4 +222,103 @@ describe('scrollAnchor', () => {
 
         container.remove()
     })
+
+    // A chat scrolled to `scrollTop` showing one message whose paragraphs sit at
+    // `tops` (screen px); `shift` moves them all, as growth or scrolling would.
+    function makeScene(texts: string[], tops: number[], scrollTop: number) {
+        const container = document.createElement('div')
+        const chatBody = document.createElement('div')
+        const msg = document.createElement('div')
+        container.appendChild(chatBody)
+        chatBody.appendChild(msg)
+        document.body.appendChild(container)
+        Object.defineProperty(container, 'scrollTop', { value: scrollTop, writable: true })
+        Object.defineProperty(container, 'clientWidth', { value: 400 })
+        container.getBoundingClientRect = () => makeBox(0, 600)
+        const scene = { container, chatBody, msg, shift: 0, render: () => {
+            msg.replaceChildren(...texts.map((text, i) => {
+                const p = document.createElement('p')
+                p.textContent = text
+                p.getBoundingClientRect = () => makeBox(tops[i] + scene.shift, 80)
+                return p
+            }))
+        } }
+        msg.className = 'chat-message-container'
+        msg.dataset.msgIdx = '3'
+        msg.getBoundingClientRect = () => makeBox(tops[0] + scene.shift, 1000)
+        scene.render()
+        return scene
+    }
+
+    it('undoes only the growth when the user scrolled in the meantime', () => {
+        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], -500)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody, true)
+
+        // The finger scrolls up by 30px (content +30) while the reply grows by 50px (content -50).
+        scene.container.scrollTop = -530
+        scene.shift = 30 - 50
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-50)
+        expect(scene.container.scrollTop).toBe(-580)
+
+        // Content is back where the finger put it: nothing left to correct.
+        scene.shift = 30
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
+        scene.container.remove()
+    })
+
+    it('does not correct twice when the browser already kept the view in place', () => {
+        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], -500)
+        let scrollHeight = 5000
+        Object.defineProperty(scene.container, 'scrollHeight', { get: () => scrollHeight })
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody, true)
+
+        // Finger moves 2px; the reply grows 58px and scrollTop moved along with it.
+        scrollHeight += 58
+        scene.container.scrollTop = -560
+        scene.shift = 2
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
+
+        // The usual case right after: scrollTop only has the finger's 2px.
+        scrollHeight += 58
+        scene.container.scrollTop = -562
+        scene.shift = 4 - 58
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-58)
+        scene.container.remove()
+    })
+
+    it('takes a fast fling as the user\'s scrolling even when it matches the growth', () => {
+        const scene = makeScene(['First paragraph of it', 'Second paragraph of it'], [20, 120], -500)
+        let scrollHeight = 5000
+        Object.defineProperty(scene.container, 'scrollHeight', { get: () => scrollHeight })
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody)
+        scene.container.scrollTop = -560
+        scene.shift = 60
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(0)
+        scrollHeight += 58
+        scene.container.scrollTop = -620
+        scene.shift = 120 - 58
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-58)
+        scene.container.remove()
+    })
+
+    it('finds the same one of several paragraphs that start alike', () => {
+        const text = 'She looked at the river again.'
+        const scene = makeScene([text, text, text], [-200, 20, 120], -500)
+        const anchor = captureScrollAnchor(scene.container, scene.chatBody, true)
+        expect(anchor.blockTextOccurrence).toBe(1)
+
+        scene.shift = -24
+        scene.render() // a streamed update replaces the paragraphs
+        expect(restoreScrollAnchor(scene.container, scene.chatBody, anchor)).toBe(-24)
+        scene.container.remove()
+    })
+
+    it('follows new text near the bottom, but under a finger only at the very bottom', () => {
+        const scene = makeScene(['First paragraph of it'], [20], -20)
+        expect(captureScrollAnchor(scene.container, scene.chatBody).mode).toBe('bottom')
+        expect(captureScrollAnchor(scene.container, scene.chatBody, true).mode).toBe('pinned')
+        scene.container.scrollTop = 0
+        expect(captureScrollAnchor(scene.container, scene.chatBody, true).mode).toBe('bottom')
+        scene.container.remove()
+    })
 })
