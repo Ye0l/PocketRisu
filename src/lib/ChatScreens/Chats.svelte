@@ -12,7 +12,7 @@
     function rememberImgAspect(img: HTMLImageElement, containerWidth = 0) {
         if (img.dataset.cachedAspect) {
             img.style.aspectRatio = '';
-            img.style.minHeight = '';
+            img.style.removeProperty('--image-reserved');
             delete img.dataset.cachedAspect;
         }
         if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
@@ -42,12 +42,14 @@
         if (cached) {
             img.style.aspectRatio = cached.ratio;
             if (cached.height > 0) {
-                img.style.minHeight = `${cached.height}px`;
+                // Not as an inline height: that is how the image size rules in
+                // styles.css tell a size the author chose.
+                img.style.setProperty('--image-reserved', `${cached.height}px`);
             }
             img.dataset.cachedAspect = '1';
         } else if (img.dataset.cachedAspect) {
             img.style.aspectRatio = '';
-            img.style.minHeight = '';
+            img.style.removeProperty('--image-reserved');
             delete img.dataset.cachedAspect;
         }
     }

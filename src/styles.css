@@ -786,6 +786,12 @@ body {
   object-fit: contain;
 }
 
+/* Keeps the place of an image that was shown before until it has loaded again
+   (applyCachedImgAspect). */
+img[data-cached-aspect] {
+  min-height: var(--image-reserved) !important;
+}
+
 /* Size and alignment of images in messages (chatImage.ts). Only images that
    stand by themselves: not those within HTML that has classes or styles, which
    the character lays out. The first selector of each rule has no specificity,
