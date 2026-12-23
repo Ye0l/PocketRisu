@@ -40,6 +40,9 @@ import { isMobile } from 'src/ts/platform'
     import { loadChatDraft, scheduleSaveChatDraft, flushChatDraft, removeChatDraft } from 'src/ts/storage/chatDraft';
 
     import Chats from './Chats.svelte';
+    import ChatPageBar from './ChatPageBar.svelte';
+    import { buildChatPages, findChatPage } from './chatPages';
+    import { pageSwipe } from './pageSwipe';
     import Button from '../UI/GUI/Button.svelte';
     import PluginDefinedIcon from '../Others/PluginDefinedIcon.svelte';
 
@@ -83,14 +86,65 @@ import { isMobile } from 'src/ts/platform'
     // so progressive rendering pauses for them.
     let screenshotInProgress = $state(false)
     // The scroll origin stays put through those pauses.
-    let chatTopOrigin = $derived(!!DBState.db.chatProgressiveRender)
-    let chatProgressive = $derived(!!DBState.db.chatProgressiveRender && !screenshotInProgress && !isScrollingToMessage)
+    let chatTopOrigin = $derived(!!DBState.db.chatProgressiveRender || !!DBState.db.chatPageView)
+    let chatProgressive = $derived(chatTopOrigin && !screenshotInProgress && !isScrollingToMessage)
     let { openModuleList = $bindable(false), openChatList = $bindable(false), customStyle = '' }: Props = $props();
     let currentCharacter = $derived(DBState.db.characters[$selectedCharID])
     let currentChatSlot = $derived(currentCharacter?.chats[currentCharacter.chatPage])
     let currentChatReady = $derived(!!currentChatSlot && !currentChatSlot._placeholder)
     let currentChat = $derived(currentChatReady ? currentChatSlot.message : [])
     let currentChatFmIndex = $derived(currentChatReady ? (currentChatSlot.fmIndex ?? -1) : -1)
+
+    // ─── Page view ──────────────────────────────────────────────────────────
+    // One turn per page instead of the whole chat in one scroll. A screenshot
+    // needs every message, so it leaves the page view for a moment.
+    let chatPaged = $derived(!!DBState.db.chatPageView && !screenshotInProgress && currentChatReady)
+    let chatPageKey = $derived(`${currentCharacter?.chaId ?? ''}/${currentChatSlot?.id ?? ''}`)
+    let greetingBlank = $derived.by(() => {
+        const greeting = currentChatFmIndex === -1 ? currentCharacter?.firstMessage : currentCharacter?.alternateGreetings?.[currentChatFmIndex]
+        return (!greeting || greeting === '{{none}}' || greeting === '{{blank}}') && !currentCharacter?.alternateGreetings?.length
+    })
+    let chatPages = $derived(chatPaged
+        ? buildChatPages(chatFoldedStateMessageIndex.index === -1 ? currentChat : currentChat.slice(0, chatFoldedStateMessageIndex.index + 1), greetingBlank)
+        : [])
+    // The page turned to, and the chat that was in. Without one, the view
+    // stays on the last page.
+    let turnedPage = $state<{ key: string, index: number } | null>(null)
+    let chatPageFollow = $derived(turnedPage?.key !== chatPageKey)
+    let chatPageIndex = $derived(chatPageFollow ? chatPages.length - 1 : Math.min(turnedPage.index, chatPages.length - 1))
+    let currentPage = $derived(chatPages[chatPageIndex])
+    let onLastPage = $derived(chatPageIndex === chatPages.length - 1)
+
+    function goToPage(index: number) {
+        if(!chatPaged || index < 0 || index >= chatPages.length || index === chatPageIndex){
+            return
+        }
+        turnedPage = { key: chatPageKey, index }
+        if(index === chatPages.length - 1){
+            showNewMessageButton = false
+        }
+    }
+
+    function showLastPage() {
+        turnedPage = null
+        showNewMessageButton = false
+    }
+
+    function onPageKey(e: KeyboardEvent) {
+        if(!chatPaged || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')){
+            return
+        }
+        // Only when nothing else has the focus: a menu, a dialog, a text field.
+        const focused = document.activeElement
+        if(focused && focused !== document.body && (!focused.closest('.default-chat-screen') || focused.closest('input, textarea, select, [contenteditable="true"], video, audio'))){
+            return
+        }
+        if($alertStore.type !== 'none'){
+            return
+        }
+        e.preventDefault()
+        goToPage(chatPageIndex + (e.key === 'ArrowRight' ? 1 : -1))
+    }
 
     // ─── Per-chat composer draft ────────────────────────────────────────────
     // The message input is kept per chat, stored outside the chat body, so it
@@ -184,6 +238,10 @@ import { isMobile } from 'src/ts/platform'
     }
 
     function scrollToBottom() {
+        if(chatPaged && !onLastPage){
+            showLastPage()
+            return
+        }
         chatsInstance?.scrollToLatestMessage();
     }
 
@@ -250,6 +308,8 @@ import { isMobile } from 'src/ts/platform'
                 const prev = messages.find(m => m.idx === current.idx - 1)
                 if (prev) {
                     scrollWithinContainer(prev.el, container, { block: 'start', behavior: 'smooth' })
+                } else {
+                    goToPage(chatPageIndex - 1)
                 }
             }
         } else {
@@ -262,6 +322,8 @@ import { isMobile } from 'src/ts/platform'
                 const next = messages.find(m => m.idx === current.idx + 1)
                 if (next) {
                     scrollWithinContainer(next.el, container, { block: 'start', behavior: 'smooth' })
+                } else {
+                    goToPage(chatPageIndex + 1)
                 }
             }
         }
@@ -281,7 +343,11 @@ import { isMobile } from 'src/ts/platform'
             const totalMessages = currentChat.length
             const neededLoadPages = totalMessages - index + 5
 
-            if(loadPages < neededLoadPages){
+            if(chatPaged){
+                goToPage(findChatPage(chatPages, index))
+                await tick()
+            }
+            else if(loadPages < neededLoadPages){
                 loadPages = neededLoadPages
                 await tick()
             }
@@ -640,6 +706,27 @@ import { isMobile } from 'src/ts/platform'
     // switch because currentChatGenKey reads the selected char/chatPage.
     let currentChatGenerating = $derived($generationStates.has(currentChatGenKey()))
 
+    // Page view: sending, or any reply being generated, brings back the last
+    // page. Runs before the list renders, so that it opens there right away.
+    let seenChat = { key: '', messages: 0, pages: 0, generating: false }
+    $effect.pre(() => {
+        const seen = seenChat
+        seenChat = { key: chatPageKey, messages: currentChat.length, pages: chatPages.length, generating: currentChatGenerating }
+        const { key, messages, generating } = seenChat
+        const lastRole = currentChat[messages - 1]?.role
+        if(!chatPaged || seen.key !== key){
+            return
+        }
+        untrack(() => {
+            const sent = messages > seen.messages && lastRole === 'user'
+            const started = generating && !seen.generating
+            const continued = messages > seen.messages && chatPageIndex === seen.pages - 1
+            if(sent || (!onLastPage && (started || continued))){
+                showLastPage()
+            }
+        })
+    })
+
     async function sendChatMain(continued:boolean = false) {
 
         messageInput = ''
@@ -984,6 +1071,8 @@ import { isMobile } from 'src/ts/platform'
 
 
 
+<svelte:window onkeydown={onPageKey} />
+
 <div class="w-full h-full relative" style={customStyle}>
     
     {#if DBState.db.nodeOnlyScrollButtonType !== 'off' && currentChat.length > 0}
@@ -991,6 +1080,7 @@ import { isMobile } from 'src/ts/platform'
             class="absolute right-3 bottom-16 z-40 flex flex-col rounded-lg bg-bgcolor/70 backdrop-blur-sm border border-darkborderc border-opacity-30 shadow-lg overflow-hidden transition-opacity duration-300"
             class:opacity-0={!showScrollNav}
             class:pointer-events-none={!showScrollNav}
+            class:mb-14={chatPaged && !DBState.db.fixedChatTextarea}
         >
             {#if DBState.db.nodeOnlyScrollButtonType === 'four'}
                 <button
@@ -1028,21 +1118,21 @@ import { isMobile } from 'src/ts/platform'
 
     {#if showNewMessageButton}
         {#if (DBState.db.newMessageButtonStyle === 'bottom-center' || !DBState.db.newMessageButtonStyle)}
-            <button class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-primary text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-primary/90 transition-colors" onclick={scrollToBottom}>
+            <button class:mb-10={chatPaged && DBState.db.fixedChatTextarea} class:mb-14={chatPaged && !DBState.db.fixedChatTextarea} class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-primary text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-primary/90 transition-colors" onclick={scrollToBottom}>
                 <ArrowDown size={16} />
                 <span>{language.newMessage}</span>
             </button>
         {/if}
 
         {#if DBState.db.newMessageButtonStyle === 'bottom-right'}
-            <button class="absolute bottom-20 right-4 bg-primary text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-primary/90 transition-colors" onclick={scrollToBottom}>
+            <button class:mb-10={chatPaged && DBState.db.fixedChatTextarea} class:mb-14={chatPaged && !DBState.db.fixedChatTextarea} class="absolute bottom-20 right-4 bg-primary text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-primary/90 transition-colors" onclick={scrollToBottom}>
                 <ArrowDown size={16} />
                 <span>{language.newMessage}</span>
             </button>
         {/if}
 
         {#if DBState.db.newMessageButtonStyle === 'bottom-left'}
-            <button class="absolute bottom-20 left-4 bg-primary text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-primary/90 transition-colors" onclick={scrollToBottom}>
+            <button class:mb-10={chatPaged && DBState.db.fixedChatTextarea} class:mb-14={chatPaged && !DBState.db.fixedChatTextarea} class="absolute bottom-20 left-4 bg-primary text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-primary/90 transition-colors" onclick={scrollToBottom}>
                 <ArrowDown size={16} />
                 <span>{language.newMessage}</span>
             </button>
@@ -1091,6 +1181,11 @@ import { isMobile } from 'src/ts/platform'
                     class="{DBState.db.fixedChatTextarea ? 'sticky pt-2 pb-2 right-0 bottom-0 bg-bgcolor' : 'mt-2 mb-2'} w-full"
                     style="{DBState.db.fixedChatTextarea ? 'z-index:29;' : ''}"
             >
+              {#if chatPaged && DBState.db.fixedChatTextarea}
+                <div class="mb-1">
+                    <ChatPageBar index={chatPageIndex} count={chatPages.length} onGo={goToPage} />
+                </div>
+              {/if}
               <div class="mx-auto w-full {composerWidthClass} px-2">
                 <!-- "plugin-compat-items-stretch" is a compat hook (not a Tailwind class):
                      plugins that locate the composer via div[class*="items-stretch"] (e.g. gemini-cache-keeper)
@@ -1387,6 +1482,8 @@ import { isMobile } from 'src/ts/platform'
              (bar floats up with a gap below). PWA/standalone has no URL bar, hence unaffected. -->
         <div class="h-full w-full flex flex-col-reverse overflow-y-auto overscroll-y-contain relative default-chat-screen"
             class:top-origin={chatTopOrigin}
+            class:page-view={chatPaged}
+            use:pageSwipe={chatPaged ? (direction) => goToPage(chatPageIndex + direction) : null}
             class:nodeonly-standard={DBState.db.theme === ''}
             class:no-chat-width-wide={DBState.db.theme === '' && DBState.db.nodeOnlyStandardChatWidth === 'wide'}
             class:no-chat-width-full={DBState.db.theme === '' && DBState.db.nodeOnlyStandardChatWidth === 'full'}
@@ -1400,17 +1497,22 @@ import { isMobile } from 'src/ts/platform'
             // it takes a few frames to mount.
             //@ts-expect-error clientHeight doesn't exist on EventTarget, but target is HTMLElement here
             const loadThreshold = chatProgressive ? e.target.clientHeight * 1.5 : 100
-            if(scrolled < loadThreshold && currentChat.length > loadPages && !chatsInstance?.hasPendingMounts?.()){
+            if(!chatPaged && scrolled < loadThreshold && currentChat.length > loadPages && !chatsInstance?.hasPendingMounts?.()){
                 loadPages += getAdditionalChatLoadPages(DBState.db)
             }
             const chatTarget = e.target as HTMLElement;
             const chatsContainer = (DBState.db.fixedChatTextarea && chatTarget.children[1]) ? chatTarget.children[1] : chatTarget.children[0];
             const lastEl = chatsContainer?.firstElementChild;
             const isAtBottom = lastEl ? lastEl.getBoundingClientRect().top <= chatTarget.getBoundingClientRect().bottom + 100 : true;
-            if(isAtBottom){
+            if(isAtBottom && (!chatPaged || onLastPage)){
                 showNewMessageButton = false;
             }
         }}>
+            {#if chatPaged && !DBState.db.fixedChatTextarea}
+                <div class="sticky pt-2 pb-2 bottom-0 w-full bg-bgcolor" style="z-index:29;">
+                    <ChatPageBar index={chatPageIndex} count={chatPages.length} onGo={goToPage} />
+                </div>
+            {/if}
             {@render composerCluster()}
 
             {#if chatPanelStore.length > 0}
@@ -1442,6 +1544,8 @@ import { isMobile } from 'src/ts/platform'
             {#if chatFoldedStateMessageIndex.index !== -1}
                 <button class="w-full flex justify-center max-w-full p-4">
                     <Button className="max-w-xl w-full" onclick={() => {
+                        // Unfolding adds pages after this one: stay on it.
+                        if(chatPaged) turnedPage = { key: chatPageKey, index: chatPageIndex }
                         loadPages += chatFoldedStateMessageIndex.index + 1
                         chatFoldedState.data = null
                     }}>
@@ -1455,6 +1559,11 @@ import { isMobile } from 'src/ts/platform'
                 messages={currentChat}
                 loadPages={loadPages}
                 progressive={chatProgressive}
+                pageIndex={chatPageIndex}
+                pageStart={currentPage?.start}
+                pageEnd={currentPage?.end}
+                pageFollow={chatPageFollow}
+                onShowLatest={showLastPage}
                 onReroll={reroll}
                 onNextSwipe={nextSwipe}
                 onDeleteSwipe={deleteSwipe}
@@ -1466,7 +1575,7 @@ import { isMobile } from 'src/ts/platform'
                 bind:hasNewUnreadMessage={showNewMessageButton}
             />
 
-            {#if currentChat.length <= loadPages}
+            {#if currentPage ? currentPage.greeting : currentChat.length <= loadPages}
                 <Chat
                     character={createSimpleCharacter(DBState.db.characters[$selectedCharID])}
                     name={DBState.db.characters[$selectedCharID].name}

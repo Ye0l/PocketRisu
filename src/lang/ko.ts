@@ -619,6 +619,12 @@ export const languageKorean = {
   chatLoadInitialPages: "채팅 초기 로딩 개수",
   chatLoadAdditionalPages: "채팅 추가 로딩 개수",
   chatProgressiveRender: "채팅 점진적 렌더링 (실험적)",
+  chatPageView: "채팅 페이지 보기 (실험적)",
+  chatPage: "페이지",
+  chatPageFirst: "첫 페이지",
+  chatPagePrev: "이전 페이지",
+  chatPageNext: "다음 페이지",
+  chatPageLast: "마지막 페이지",
   removeCharacter: "캐릭터 삭제",
   deactivateCharacter: "캐릭터 비활성화",
   deactivateCharacterConfirm: (name: string) =>

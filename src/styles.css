@@ -501,6 +501,13 @@ body {
 .default-chat-screen.top-origin > :nth-child(11) { order: -11; }
 .default-chat-screen.top-origin > :nth-child(12) { order: -12; }
 
+/* Page view: horizontal drags turn the page. Anything inside that scrolls
+   sideways itself still does. */
+.default-chat-screen.page-view { touch-action: pan-y pinch-zoom; }
+/* Every page starts at the top; the free space of a short one goes below it. */
+.default-chat-screen.page-view::before { display: none; }
+.default-chat-screen.page-view > .chat-message-list { margin-bottom: auto; }
+
 /* Touch devices: the chat scroller's scrollbar spans the container's full height,
    so its thumb rides right beside the sticky composer — and since a tap counts as
    hover, it lingers there. Mobile scrolls by touch (plus the optional scroll-nav

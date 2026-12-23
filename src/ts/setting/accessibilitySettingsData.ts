@@ -221,6 +221,14 @@ export const accessibilitySettingsItems: SettingItem[] = [
         keywords: ['chat', 'progressive', 'render', 'scroll', 'performance', 'lazy'],
     },
     {
+        id: 'acc.chatPageView',
+        type: 'check',
+        labelKey: 'chatPageView',
+        bindKey: 'chatPageView',
+        helpKey: 'chatPageView',
+        keywords: ['chat', 'page', 'view', 'turn', 'swipe', 'scroll'],
+    },
+    {
         id: 'acc.chatLoadInitialPages',
         type: 'number',
         labelKey: 'chatLoadInitialPages',
@@ -393,6 +401,7 @@ export const accessibilityScrollItems = pick([
     'acc.newMessageButtonStyle',
     'acc.nodeOnlyScrollButtonType',
     'acc.chatProgressiveRender',
+    'acc.chatPageView',
     'acc.chatLoadInitialPages',
     'acc.chatLoadAdditionalPages',
 ]);

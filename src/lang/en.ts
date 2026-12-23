@@ -545,6 +545,12 @@ export const languageEnglish = {
     chatLoadInitialPages: "Initial Chat Load Count",
     chatLoadAdditionalPages: "Additional Chat Load Count",
     chatProgressiveRender: "Progressive Chat Rendering (Experimental)",
+    chatPageView: "Chat Page View (Experimental)",
+    chatPage: "Page",
+    chatPageFirst: "First page",
+    chatPagePrev: "Previous page",
+    chatPageNext: "Next page",
+    chatPageLast: "Last page",
     removeCharacter: "Remove Character",
     deactivateCharacter: "Deactivate Character",
     deactivateCharacterConfirm: (name: string) =>

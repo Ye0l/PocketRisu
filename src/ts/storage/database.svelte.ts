@@ -1619,6 +1619,7 @@ export interface Database{
     chatLoadInitialPages?: number
     chatLoadAdditionalPages?: number
     chatProgressiveRender?: boolean
+    chatPageView?: boolean
     streamingDisplayOptimizationMode?: StreamingDisplayOptimizationMode
     ImagenModel:string
     ImagenImageSize:string

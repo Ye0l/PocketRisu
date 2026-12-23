@@ -84,6 +84,11 @@
         loadPages,
         userIconPortrait,
         progressive = false,
+        pageIndex = -1,
+        pageStart = 0,
+        pageEnd = -1,
+        pageFollow = false,
+        onShowLatest = () => {},
         hasNewUnreadMessage = $bindable(false)
     }:{
         messages: Message[]
@@ -102,6 +107,13 @@
          * unmounted for it, so what scripts did to them stays.
          */
         progressive?: boolean
+        /** Page view: only the messages of this page are shown. -1: off. */
+        pageIndex?: number
+        pageStart?: number
+        pageEnd?: number
+        /** The page was opened to follow new text, so it opens at its bottom. */
+        pageFollow?: boolean
+        onShowLatest?: () => void
         hasNewUnreadMessage?: boolean
     } = $props();
 
@@ -179,8 +191,29 @@
         }
     }
 
+    // A page that was turned to opens at its top and stays there while its
+    // messages render, until something scrolls it.
+    let pageTopHeld = false
+
+    function holdPageTop() {
+        if(pageTopHeld && scrollWatchTarget && scrollWatchTarget.scrollTop > 1){
+            pageTopHeld = false
+        }
+        return pageTopHeld
+    }
+
+    function openPageAtTop() {
+        const target = chatBody?.parentElement
+        if(!target){
+            return
+        }
+        currentAnchor = null
+        target.scrollTop = 0
+        pageTopHeld = true
+    }
+
     function refreshScrollAnchor() {
-        if(!progressive || !scrollWatchTarget || !chatBody){
+        if(!progressive || !scrollWatchTarget || !chatBody || holdPageTop()){
             return
         }
         notePulledUp()
@@ -221,6 +254,7 @@
         if(!progressive || !scrollWatchTarget || !chatBody){
             return
         }
+        pageTopHeld = false
         currentAnchor = captureScrollAnchor(scrollWatchTarget, chatBody, Infinity)
         compensateScrollAnchor()
     }
@@ -285,7 +319,7 @@
     // it twice, and cut the running scroll animation short.
     function compensateScrollAnchor(anchorOverride?: ScrollAnchor | null, laidOut = false) {
         const anchor = anchorOverride ?? currentAnchor
-        if(!progressive || !scrollWatchTarget || !chatBody || !anchor){
+        if(!progressive || !scrollWatchTarget || !chatBody || !anchor || holdPageTop()){
             return
         }
         notePulledUp()
@@ -800,7 +834,9 @@
         const prePassAnchor = (progressive && scrollWatchTarget && chatBody)
             ? (currentAnchor ?? captureScrollAnchor(scrollWatchTarget, chatBody))
             : null
-        const busy = progressive && scrollBusy()
+        // A page is turned to at once, whatever the last touch was doing.
+        const spread = progressive && pageIndex < 0
+        const busy = spread && scrollBusy()
         const passStart = performance.now()
         let mountedThisPass = 0
         let deferred = false
@@ -844,6 +880,11 @@
             loadEnd = Math.max(0, chatFoldedStateMessageIndex.index - loadPages)
         }
 
+        if(pageIndex >= 0){
+            loadStart = pageEnd
+            loadEnd = pageStart
+        }
+
         const reloadPointerMap = get(ReloadChatPointer);
 
         for(let i=loadStart ; i >= loadEnd; i--){
@@ -884,7 +925,7 @@
                 }
             }
             const isLatestMessage = i === loadStart;
-            if(!hashes.has(currentHash) && progressive && !isLatestMessage && (busy || (mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)))){
+            if(!hashes.has(currentHash) && spread && !isLatestMessage && (busy || (mountedThisPass > 0 && (mountedThisPass >= MOUNTS_PER_FRAME || performance.now() - passStart > MOUNT_BUDGET_MS)))){
                 // Scrolling, or out of time for this frame: the rest mounts
                 // on the next ones.
                 deferred = true
@@ -1062,23 +1103,42 @@
 
     let previousLength = 0;
     let previousChatRoomId: string | null = null;
+    let previousPageIndex = -1;
 
     $effect(() => {
         void $ReloadChatPointer; // Make $effect track ReloadChatPointer changes
         const wasAtBottom = checkIfAtBottom();
+        // A page that fits the screen is at its top and its bottom at once.
+        const heldAtBottom = pageTopHeld && !!scrollWatchTarget
+            && scrollWatchTarget.scrollHeight - scrollWatchTarget.clientHeight <= 1;
         updateChatBody()
 
         const currentChatRoomId = getCurrentChatRoomId();
         const isSameChat = currentChatRoomId === previousChatRoomId;
-        if(!isSameChat){
+        const pageTurned = isSameChat && pageIndex !== previousPageIndex;
+        if(pageTurned && autoScrollTimer !== null){
+            clearTimeout(autoScrollTimer);
+            autoScrollTimer = null;
+        }
+        if(pageTurned && pageIndex >= 0 && !pageFollow){
+            openPageAtTop();
+        }
+        else if(!isSameChat || pageTurned || (heldAtBottom && messages.length !== previousLength)){
             followBottom();
         }
 
         // Only auto-scroll if it's the same chat and new messages were added
         if(isSameChat && messages.length > previousLength){
             const lastMsg = messages[messages.length - 1];
+            const onOtherPage = pageIndex >= 0 && pageEnd < messages.length - 1;
             if(lastMsg && lastMsg.role === 'char' && DBState.db.autoScrollToNewMessage){
-                if(wasAtBottom || DBState.db.alwaysScrollToNewMessage){
+                if(onOtherPage){
+                    if(DBState.db.alwaysScrollToNewMessage){
+                        onShowLatest();
+                    } else {
+                        hasNewUnreadMessage = true;
+                    }
+                } else if(wasAtBottom || DBState.db.alwaysScrollToNewMessage){
                     if(autoScrollTimer !== null){
                         clearTimeout(autoScrollTimer);
                     }
@@ -1097,8 +1157,9 @@
         }
         previousLength = messages.length;
         previousChatRoomId = currentChatRoomId;
+        previousPageIndex = pageIndex;
     })
 
 </script>
 
-<div class="flex flex-col-reverse" bind:this={chatBody}></div>
+<div class="chat-message-list flex flex-col-reverse" bind:this={chatBody}></div>
