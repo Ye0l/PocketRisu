@@ -377,6 +377,20 @@ body {
   overscroll-behavior-y: none;
 }
 
+/* Chrome does not let an installed Android app draw below the gesture bar and
+   paints the bar in one fixed color, the scheme's bgcolor (updateColorScheme).
+   Screens that end in another color or in content run into it here, so that
+   the bar has no edge. Below the dialogs (z-40 and up), above the sidebar. */
+.android-app body::after {
+  content: "";
+  position: fixed;
+  inset: auto 0 0;
+  height: 1rem;
+  z-index: 30;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--risu-theme-bgcolor), transparent);
+}
+
 .chattext p {
   color: var(--FontColorStandard);
 }

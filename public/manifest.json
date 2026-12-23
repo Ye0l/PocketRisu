@@ -29,8 +29,8 @@
     ],
     "start_url": "/",
     "display": "standalone",
-    "theme_color": "#23242f",
-    "background_color": "#23242f",
+    "theme_color": "#282a36",
+    "background_color": "#282a36",
     "file_handlers": [
         {
             "action": "/",

@@ -6,6 +6,7 @@ import { notifyError } from "../alert";
 import { isLite } from "../lite";
 import { CustomCSSStore, SafeModeStore } from "../stores.svelte";
 import { systemBarColor } from "./systemBarColor";
+import { isInStandaloneMode } from "../platform";
 
 export interface ColorScheme{
     bgcolor: string;
@@ -319,11 +320,12 @@ export function updateColorScheme(){
         // The bars around an installed app. The status bar follows the meta tag;
         // Android's gesture bar only the manifest, which the server fills in
         // from the cookie (server/node/web-manifest.cjs).
-        const barColor = systemBarColor(colorScheme, db.theme)
+        const barColor = systemBarColor(colorScheme.bgcolor)
         if(barColor){
             document.querySelector('meta[name="theme-color"]')?.setAttribute('content', barColor);
             document.cookie = `risu-theme-color=${barColor.slice(1)}; path=/; max-age=31536000; SameSite=Strict`
         }
+        document.documentElement.classList.toggle('android-app', isInStandaloneMode && /Android/i.test(navigator.userAgent))
         ColorSchemeTypeStore.set(colorScheme.type)
     } catch (error) {}
 }
