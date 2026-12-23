@@ -204,10 +204,4 @@
         flex-direction: column-reverse;
         padding-top: 12px;
     }
-    /* A picture taller than the screen would be cut. A size set by the
-       character's own styles wins. */
-    :global(:where(.chat-fit .chattext img)) {
-        max-height: var(--chat-fit-height);
-        object-fit: contain;
-    }
 </style>

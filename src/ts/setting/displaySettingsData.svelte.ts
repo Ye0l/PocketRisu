@@ -6,6 +6,7 @@
 
 import type { SettingItem } from './types';
 import { changeFullscreen } from '../util';
+import { DEFAULT_IMAGE_REM } from '../gui/chatImage';
 import { updateAnimationSpeed } from '../gui/animation';
 import { updateGuisize } from '../gui/guisize';
 import { updateTextThemeAndCSS } from '../gui/colorscheme';
@@ -258,19 +259,73 @@ export const displaySizeSettingsItems: SettingItem[] = [
         keywords: ['sidebar', 'size'],
     },
     {
+        id: 'display.chatImageSize',
+        type: 'select',
+        labelKey: 'chatImageSize',
+        helpKey: 'chatImageSize',
+        bindKey: 'chatImageSize',
+        setValue: (db, v) => {
+            db.chatImageSize = v;
+            if (v === 'rem' && !(db.assetWidth > 0)) db.assetWidth = DEFAULT_IMAGE_REM;
+        },
+        options: {
+            selectOptions: [
+                { value: 'auto', labelKey: 'chatImageSizeAuto' },
+                { value: 'percent', labelKey: 'chatImageSizePercent' },
+                { value: 'height', labelKey: 'chatImageSizeHeight' },
+                { value: 'rem', labelKey: 'chatImageSizeRem' },
+                { value: 'none', labelKey: 'chatImageSizeNone' },
+            ],
+        },
+        keywords: ['image', 'asset', 'size', 'width', 'height', 'auto'],
+    },
+    {
+        id: 'display.chatImagePercent',
+        type: 'slider',
+        labelKey: 'chatImagePercent',
+        bindKey: 'chatImagePercent',
+        condition: (ctx) => ctx.db.chatImageSize === 'percent',
+        options: { min: 10, max: 100, step: 5, customText: (value) => `${value}%` },
+        keywords: ['image', 'asset', 'width'],
+    },
+    {
+        id: 'display.chatImageHeight',
+        type: 'slider',
+        labelKey: 'chatImageHeight',
+        bindKey: 'chatImageHeight',
+        condition: (ctx) => ctx.db.chatImageSize === 'height',
+        options: { min: 10, max: 100, step: 5, customText: (value) => `${value}%` },
+        keywords: ['image', 'asset', 'height'],
+    },
+    {
         id: 'display.assetWidth',
         type: 'slider',
         labelKey: 'assetWidth',
         helpKey: 'assetWidth',
         bindKey: 'assetWidth',
+        condition: (ctx) => ctx.db.chatImageSize === 'rem',
         options: {
-            min: -1,
-            max: 40,
+            min: 0,
+            max: 60,
             step: 1,
-            customText: (value) =>
-                value === -1 ? 'Unlimited' : value === 0 ? 'Hidden' : `${value} rem`,
+            customText: (value) => value === 0 ? 'Hidden' : `${value} rem`,
         },
-        keywords: ['asset', 'width'],
+        keywords: ['image', 'asset', 'width'],
+    },
+    {
+        id: 'display.chatImageAlign',
+        type: 'select',
+        labelKey: 'chatImageAlign',
+        helpKey: 'chatImageAlign',
+        bindKey: 'chatImageAlign',
+        options: {
+            selectOptions: [
+                { value: 'center', labelKey: 'chatImageAlignCenter' },
+                { value: 'left', labelKey: 'chatImageAlignLeft' },
+                { value: 'right', labelKey: 'chatImageAlignRight' },
+            ],
+        },
+        keywords: ['image', 'asset', 'align', 'left', 'center', 'right'],
     },
     {
         id: 'display.animationSpeed',

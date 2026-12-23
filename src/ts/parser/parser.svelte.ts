@@ -501,7 +501,7 @@ const imageCBS = ['img', 'image', 'emotion', 'asset', 'bg', 'raw', 'path']
 const videoExtensions = ['mp4', 'webm', 'avi', 'm4p', 'm4v']
 
 async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}){
-    const assetWidthString = (DBState.db.assetWidth && DBState.db.assetWidth !== -1 || DBState.db.assetWidth === 0) ? `max-width:${DBState.db.assetWidth}rem;` : ''
+    const assetWidthString = (DBState.db.chatImageSize === 'rem' && DBState.db.assetWidth >= 0) ? `max-width:${DBState.db.assetWidth}rem;` : ''
 
     // Both the full-character path and the chat-render path (simple objects from
     // createSimpleCharacter) carry chaId + asset lists, so both enforce cache
@@ -730,10 +730,16 @@ function getInlayDimensions(source: { width?: number; height?: number } | undefi
     return { width, height }
 }
 
+// Lets styles.css limit the height through the width, so that the space is
+// right before the image has loaded.
+function imageRatio(dimensions: InlayDimensions): string {
+    return (dimensions.width / dimensions.height).toFixed(4)
+}
+
 function getInlayDimensionAttributes(source: { width?: number; height?: number } | undefined): string {
     const dimensions = getInlayDimensions(source)
     if(!dimensions) return ''
-    return ` width="${dimensions.width}" height="${dimensions.height}"`
+    return ` width="${dimensions.width}" height="${dimensions.height}" style="--image-ratio:${imageRatio(dimensions)}"`
 }
 
 function applyInlayDimensions(img: HTMLImageElement, source: { width?: number; height?: number } | undefined) {
@@ -741,6 +747,7 @@ function applyInlayDimensions(img: HTMLImageElement, source: { width?: number; h
     if(!dimensions) return
     img.setAttribute('width', String(dimensions.width))
     img.setAttribute('height', String(dimensions.height))
+    img.style.setProperty('--image-ratio', imageRatio(dimensions))
 }
 
 // The fast path publishes a cache entry before its dimensions arrive. Any

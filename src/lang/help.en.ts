@@ -406,6 +406,8 @@ export const helpEn = {
         textAreaTextSize: "Text size step inside those editing text boxes. Does not affect the chat input.",
         sideBarSize: "Sidebar width step.",
         assetWidth: "Maximum width for in-chat asset images.",
+        chatImageSize: "How large images in messages can get. \"Auto\" fits tall and wide images to the screen. Images are never enlarged beyond their own size or cropped. Images that a character lays out with its own HTML and styles are left alone, except that \"Fixed width\" also limits assets in them.",
+        chatImageAlign: "Where images in messages are placed. Images that a character lays out with its own HTML and styles are left alone.",
         animationSpeed: "UI animation speed multiplier.",
         memoryLimitThickness: "Thickness of the memory-limit line.",
         fullscreen:

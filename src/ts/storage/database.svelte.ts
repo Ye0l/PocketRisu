@@ -10,6 +10,7 @@ import { notifySuccess, notifyWarning } from '../alert';
 import type { NAISettings } from '../process/models/nai';
 import { prebuiltNAIpresets, prebuiltPresets } from '../process/templates/templates';
 import { defaultColorScheme, type ColorScheme } from '../gui/colorscheme';
+import { imageSizeFromAssetWidth, type ChatImageAlign, type ChatImageSize } from '../gui/chatImage';
 import type { PromptItem, PromptSettings } from '../process/prompt';
 import type { OobaChatCompletionRequestParams } from '../model/ooba';
 import { type HypaV3Settings, type HypaV3Preset, createHypaV3Preset } from '../process/memory/hypav3Preset'
@@ -471,6 +472,10 @@ export function setDatabase(data:Database){
     data.nanogptUseSubscriptionEndpoint ??= false
     data.NAIsettings ??= safeStructuredClone(prebuiltNAIpresets)
     data.assetWidth ??= -1
+    data.chatImageSize ??= imageSizeFromAssetWidth(data.assetWidth)
+    data.chatImagePercent ??= 70
+    data.chatImageHeight ??= 60
+    data.chatImageAlign ??= 'center'
     data.animationSpeed ??= 0.4
     data.colorScheme ??= safeStructuredClone(defaultColorScheme)
     // Backfill `primary` for existing colorScheme objects saved before the
@@ -1292,6 +1297,10 @@ export interface Database{
     /** User-defined groups for organizing personas. */
     personaFolders?:PromptPresetFolder[]
     assetWidth:number
+    chatImageSize:ChatImageSize
+    chatImagePercent:number
+    chatImageHeight:number
+    chatImageAlign:ChatImageAlign
     animationSpeed:number
     botSettingAtStart:false
     NAIsettings:NAISettings
@@ -2106,6 +2115,10 @@ export interface themePreset{
     textAreaTextSize: number
     sideBarSize: number
     assetWidth: number
+    chatImageSize?: ChatImageSize
+    chatImagePercent?: number
+    chatImageHeight?: number
+    chatImageAlign?: ChatImageAlign
     animationSpeed: number
     memoryLimitThickness?: number
     settingsCloseButtonSize: number
@@ -2982,6 +2995,10 @@ export function saveCurrentThemePreset(){
         textAreaTextSize: db.textAreaTextSize,
         sideBarSize: db.sideBarSize,
         assetWidth: db.assetWidth,
+        chatImageSize: db.chatImageSize,
+        chatImagePercent: db.chatImagePercent,
+        chatImageHeight: db.chatImageHeight,
+        chatImageAlign: db.chatImageAlign,
         animationSpeed: db.animationSpeed,
         memoryLimitThickness: db.memoryLimitThickness,
         settingsCloseButtonSize: db.settingsCloseButtonSize,
@@ -3049,7 +3066,12 @@ export function changeToThemePreset(id = 0, savecurrent = true){
     db.textAreaSize = p.textAreaSize ?? db.textAreaSize
     db.textAreaTextSize = p.textAreaTextSize ?? db.textAreaTextSize
     db.sideBarSize = p.sideBarSize ?? db.sideBarSize
+    // Presets saved before the size had modes only have a width.
+    db.chatImageSize = p.chatImageSize ?? (p.assetWidth === undefined ? db.chatImageSize : imageSizeFromAssetWidth(p.assetWidth))
     db.assetWidth = p.assetWidth ?? db.assetWidth
+    db.chatImagePercent = p.chatImagePercent ?? db.chatImagePercent
+    db.chatImageHeight = p.chatImageHeight ?? db.chatImageHeight
+    db.chatImageAlign = p.chatImageAlign ?? db.chatImageAlign
     db.animationSpeed = p.animationSpeed ?? db.animationSpeed
     db.memoryLimitThickness = p.memoryLimitThickness ?? db.memoryLimitThickness
     db.settingsCloseButtonSize = p.settingsCloseButtonSize ?? db.settingsCloseButtonSize

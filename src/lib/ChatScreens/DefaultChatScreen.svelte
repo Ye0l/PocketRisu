@@ -45,6 +45,7 @@ import { isMobile } from 'src/ts/platform'
     import { buildChatPages, findChatPage } from './chatPages';
     import { pageSwipe } from './pageSwipe';
     import ChatImageViewer from './ChatImageViewer.svelte';
+    import Portal from '../UI/GUI/Portal.svelte';
     import { chatImages, type OpenedImage } from './chatImages';
     import Button from '../UI/GUI/Button.svelte';
     import PluginDefinedIcon from '../Others/PluginDefinedIcon.svelte';
@@ -1727,7 +1728,11 @@ import { isMobile } from 'src/ts/platform'
 {/if}
 
 {#if openedImage}
-    <ChatImageViewer image={openedImage} onClose={() => { openedImage = null }} />
+    {@const image = openedImage}
+    <!-- Outside the chat's own layer, which the sidebar's fields paint over. -->
+    <Portal>
+        <ChatImageViewer {image} onClose={() => { openedImage = null }} />
+    </Portal>
 {/if}
 
 {#if composerFullscreen}

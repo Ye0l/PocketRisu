@@ -27,6 +27,8 @@
     import ChatBody from './ChatBody.svelte'
     import PopupButton from "../UI/PopupButton.svelte";
     import PartialEditController from './PartialEditController.svelte';
+    import { imageToOpen } from './chatImages';
+    import { chatImageLimits } from 'src/ts/gui/chatImage';
 
     // Reactive breakpoint: a raw window.innerWidth read here is evaluated once
     // at mount and never follows a resize (#79).
@@ -306,6 +308,7 @@
 
 
     let blankMessage = $derived((message === '{{none}}' || message === '{{blank}}' || message === '') && idx === -1 && !altGreeting || isComment)
+    let imageLimits = $derived(chatImageLimits(DBState.db))
     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === 'strong')
 
@@ -586,9 +589,14 @@
         <span class="text chat-width chattext prose minw-0"
             class:hidden={editTranslationMode}
             class:prose-invert={$ColorSchemeTypeStore === 'dark'}
+            data-image-size={imageLimits ? DBState.db.chatImageSize : undefined}
+            data-image-align={DBState.db.chatImageAlign}
+            style:--chat-image-width={imageLimits?.width}
+            style:--chat-image-height={imageLimits?.height}
             bind:this={bodyRoot}
-            onclick={() => {
-            if(DBState.db.clickToEdit && idx > -1 && !isOptimizedStreamingMessage){
+            onclick={(e) => {
+            // A click on an image opens it instead.
+            if(DBState.db.clickToEdit && !imageToOpen(e) && idx > -1 && !isOptimizedStreamingMessage){
                 startOriginalEdit()
             }
         }}

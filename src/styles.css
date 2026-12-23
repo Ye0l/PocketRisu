@@ -779,6 +779,52 @@ body {
   max-height: 30rem;
 }
 
+/* In the page view without scrolling a picture taller than the screen would be
+   cut (ChatFitView). A size set by the character's own styles wins. */
+:where(.chat-fit .chattext img) {
+  max-height: var(--chat-fit-height);
+  object-fit: contain;
+}
+
+/* Size and alignment of images in messages (chatImage.ts). Only images that
+   stand by themselves: not those within HTML that has classes or styles, which
+   the character lays out. The first selector of each rule has no specificity,
+   so a character's own styles win; the other two match the rules above. */
+:where(.chattext[data-image-size] img:not([class], [style*="width"], [style*="height"], .chattext :is([class]:not(.x-risu-risu-inlay-image), [style]:not([style^="text-align"]), td, th, button, [risu-btn], [risu-trigger]) *)),
+.x-risu-risu-inlay-image img:where(.chattext[data-image-size] *):where(:not([class], [style*="width"], [style*="height"], .chattext :is([class]:not(.x-risu-risu-inlay-image), [style]:not([style^="text-align"]), td, th, button, [risu-btn], [risu-trigger]) *)),
+.root-loaded-image:where(.chattext[data-image-size] *):where(:not(.root-loaded-image-dynamic, .chattext :is([class]:not(.x-risu-risu-inlay-image), [style]:not([style^="text-align"]), td, th, button, [risu-btn], [risu-trigger]) *)) {
+  --image-height: min(var(--chat-image-height), var(--chat-fit-height, 100000px));
+  width: revert-layer;
+  /* The ratio is set when it is known before the image has loaded. */
+  max-width: min(100%, var(--chat-image-width), calc(var(--image-height) * var(--image-ratio, 100)));
+  max-height: var(--image-height);
+  object-fit: contain;
+  border-radius: 0.5rem;
+}
+/* As a flex item an image keeps its width when its height is limited. */
+.x-risu-risu-inlay-image:where(.chattext[data-image-size] *):where(:has(> img)) {
+  display: block;
+}
+
+.chattext[data-image-align="center"] {
+  --image-left: auto;
+  --image-right: auto;
+}
+.chattext[data-image-align="left"] {
+  --image-left: 0;
+  --image-right: auto;
+}
+.chattext[data-image-align="right"] {
+  --image-left: auto;
+  --image-right: 0;
+}
+:where(.chattext[data-image-align] img:not([class], .chattext :is([class]:not(.x-risu-risu-inlay-image), [style]:not([style^="text-align"]), td, th, button, [risu-btn], [risu-trigger]) *)),
+.x-risu-risu-inlay-image img:where(.chattext[data-image-align] *):where(:not([class], .chattext :is([class]:not(.x-risu-risu-inlay-image), [style]:not([style^="text-align"]), td, th, button, [risu-btn], [risu-trigger]) *)),
+.root-loaded-image:where(.chattext[data-image-align] *):where(:not(.chattext :is([class]:not(.x-risu-risu-inlay-image), [style]:not([style^="text-align"]), td, th, button, [risu-btn], [risu-trigger]) *)) {
+  margin-left: var(--image-left);
+  margin-right: var(--image-right);
+}
+
 annotation {
   display: none;
 }
