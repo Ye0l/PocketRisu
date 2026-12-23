@@ -315,6 +315,8 @@ export function updateColorScheme(){
         // Legacy data may lack `primary` (added later); fall back to default so
         // the toggle/CTA fill stays usable until the user picks a custom value.
         document.documentElement.style.setProperty("--risu-theme-primary", colorScheme.primary ?? defaultColorScheme.primary);
+        // What the browser paints around an installed app: status bar, title bar.
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colorScheme.bgcolor);
         ColorSchemeTypeStore.set(colorScheme.type)
     } catch (error) {}
 }
