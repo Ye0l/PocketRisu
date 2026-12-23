@@ -5,6 +5,7 @@ import { BufferToText, selectSingleFile } from "../util";
 import { notifyError } from "../alert";
 import { isLite } from "../lite";
 import { CustomCSSStore, SafeModeStore } from "../stores.svelte";
+import { systemBarColor } from "./systemBarColor";
 
 export interface ColorScheme{
     bgcolor: string;
@@ -315,8 +316,14 @@ export function updateColorScheme(){
         // Legacy data may lack `primary` (added later); fall back to default so
         // the toggle/CTA fill stays usable until the user picks a custom value.
         document.documentElement.style.setProperty("--risu-theme-primary", colorScheme.primary ?? defaultColorScheme.primary);
-        // What the browser paints around an installed app: status bar, title bar.
-        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colorScheme.bgcolor);
+        // The bars around an installed app. The status bar follows the meta tag;
+        // Android's gesture bar only the manifest, which the server fills in
+        // from the cookie (server/node/web-manifest.cjs).
+        const barColor = systemBarColor(colorScheme, db.theme)
+        if(barColor){
+            document.querySelector('meta[name="theme-color"]')?.setAttribute('content', barColor);
+            document.cookie = `risu-theme-color=${barColor.slice(1)}; path=/; max-age=31536000; SameSite=Strict`
+        }
         ColorSchemeTypeStore.set(colorScheme.type)
     } catch (error) {}
 }

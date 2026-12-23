@@ -32,6 +32,7 @@ const {
     logger, installProcessHandlers, expressErrorMiddleware,
 } = require('./logs.cjs');
 const { createRequestLogs } = require('./request-logs.cjs');
+const { themedManifest } = require('./web-manifest.cjs');
 const { applyPatch } = require('fast-json-patch');
 const { decodeRisuSave, encodeRisuSaveLegacy, calculateHash, normalizeJSON, normalizeForwardHeaders, hasRemoteBlocks, hasSplitChatBlocks } = require('./utils.cjs');
 const { createPatchHashCache, decodePointerSegment } = require('./patch-hash-cache.cjs');
@@ -1336,6 +1337,14 @@ app.use('/assets', express.static(path.join(process.cwd(), 'dist/assets'), {
     maxAge: '1y',
     immutable: true,
 }));
+app.get('/manifest.json', async (req, res, next) => {
+    try {
+        const json = await fs.readFile(path.join(process.cwd(), 'dist', 'manifest.json'), 'utf-8');
+        res.set({ 'Cache-Control': 'no-cache', 'Vary': 'Cookie' }).type('application/json').send(themedManifest(json, req.headers.cookie));
+    } catch (error) {
+        next(); // fall back to the static file
+    }
+});
 app.use(express.static(path.join(process.cwd(), 'dist'), {index: false, maxAge: 0}));
 app.use(express.json({ limit: '100mb' }));
 
