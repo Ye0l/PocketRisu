@@ -340,3 +340,12 @@ export function restoreScrollAnchor(
     anchor.scrollTop += applied
     return applied
 }
+
+/** The scrollTop at which a pinned anchor is where it was captured, or null if it is gone. */
+export function anchorPosition(container: HTMLElement, chatBody: HTMLElement, anchor: ScrollAnchor): number | null {
+    const resolved = resolveAnchorTarget(chatBody, anchor)
+    if (!resolved) {
+        return null
+    }
+    return container.scrollTop + resolved.el.getBoundingClientRect().top - container.getBoundingClientRect().top - resolved.expectedOffset
+}

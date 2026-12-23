@@ -761,6 +761,8 @@ export function setDatabase(data:Database){
     }
     data.autoScrollToNewMessage ??= true
     data.alwaysScrollToNewMessage ??= false
+    // A plain switch at first.
+    data.chatPageView = (data.chatPageView as unknown) === true ? 'turn' : (data.chatPageView || 'off')
     data.newMessageButtonStyle ??= 'bottom-center'
     data.echoMessage ??= "Echo Message"
     data.echoDelay ??= 0
@@ -1619,7 +1621,7 @@ export interface Database{
     chatLoadInitialPages?: number
     chatLoadAdditionalPages?: number
     chatProgressiveRender?: boolean
-    chatPageView?: boolean
+    chatPageView?: 'off'|'turn'|'screen'
     streamingDisplayOptimizationMode?: StreamingDisplayOptimizationMode
     ImagenModel:string
     ImagenImageSize:string

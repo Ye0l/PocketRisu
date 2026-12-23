@@ -222,10 +222,17 @@ export const accessibilitySettingsItems: SettingItem[] = [
     },
     {
         id: 'acc.chatPageView',
-        type: 'check',
+        type: 'select',
         labelKey: 'chatPageView',
         bindKey: 'chatPageView',
         helpKey: 'chatPageView',
+        options: {
+            selectOptions: [
+                { value: 'off', labelKey: 'chatPageViewOff' },
+                { value: 'turn', labelKey: 'chatPageViewTurn' },
+                { value: 'screen', labelKey: 'chatPageViewScreen' },
+            ],
+        },
         keywords: ['chat', 'page', 'view', 'turn', 'swipe', 'scroll'],
     },
     {

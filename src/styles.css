@@ -507,6 +507,8 @@ body {
 /* Every page starts at the top; the free space of a short one goes below it. */
 .default-chat-screen.page-view::before { display: none; }
 .default-chat-screen.page-view > .chat-message-list { margin-bottom: auto; }
+/* Cut to the screen: nothing to drag up or down either. */
+.default-chat-screen.page-fit.page-view .chat-fit:not(.editing) { touch-action: pinch-zoom; }
 
 /* Touch devices: the chat scroller's scrollbar spans the container's full height,
    so its thumb rides right beside the sticky composer — and since a tap counts as
@@ -742,6 +744,15 @@ body {
 
 .x-risu-tool-call {
   @apply border border-darkborderc bg-darkbg text-textcolor rounded-md shadow-xs focus:outline-hidden transition-colors duration-200 px-4 py-2 min-w-0;
+}
+
+/* Images in messages open large on click and are not dragged (chatImages.ts).
+   No specificity, so a character's own styles win. */
+:where(.chattext, .chattext2) :where(img:not([draggable="true"])) {
+  -webkit-user-drag: none;
+}
+:where(.chattext, .chattext2) :where(img:not(:is(a, button, label, summary, [risu-btn], [risu-trigger], [onclick], [tabindex], [role="button"]) *, [risu-btn], [risu-trigger], [onclick], [tabindex], [role="button"])) {
+  cursor: zoom-in;
 }
 
 .root-loaded-image {

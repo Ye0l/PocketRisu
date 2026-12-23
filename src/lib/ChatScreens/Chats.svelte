@@ -88,6 +88,7 @@
         pageStart = 0,
         pageEnd = -1,
         pageFollow = false,
+        pageFit = false,
         onShowLatest = () => {},
         hasNewUnreadMessage = $bindable(false)
     }:{
@@ -113,6 +114,8 @@
         pageEnd?: number
         /** The page was opened to follow new text, so it opens at its bottom. */
         pageFollow?: boolean
+        /** The page is cut to the screen (ChatFitView), which places it. */
+        pageFit?: boolean
         onShowLatest?: () => void
         hasNewUnreadMessage?: boolean
     } = $props();
@@ -1138,6 +1141,8 @@
                     } else {
                         hasNewUnreadMessage = true;
                     }
+                } else if(pageFit){
+                    // The reply starts on the screen that is already open.
                 } else if(wasAtBottom || DBState.db.alwaysScrollToNewMessage){
                     if(autoScrollTimer !== null){
                         clearTimeout(autoScrollTimer);
