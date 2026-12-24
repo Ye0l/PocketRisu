@@ -18,7 +18,6 @@
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import TextAreaInput from '../UI/GUI/TextAreaInput.svelte'
-    import TextInput from "../UI/GUI/TextInput.svelte";
 
     interface Props {
         chara?: character
@@ -213,14 +212,21 @@
                 </SelectInput>
             </div>
         {:else if toggle.type === 'text'}
-            <div class="w-full flex gap-2 mt-2 items-center justify-between min-h-10 rounded-md px-1 transition-colors" class:bg-red-900={isToggleDirty(toggle.key)} class:bg-opacity-15={isToggleDirty(toggle.key)}>
+            <!-- Values can be long, so the field has its own full-width row and
+                 grows with its content (rows is for browsers without field-sizing). -->
+            <label class="w-full flex flex-col gap-1 mt-2 rounded-md px-1 py-1 transition-colors" class:bg-red-900={isToggleDirty(toggle.key)} class:bg-opacity-15={isToggleDirty(toggle.key)}>
                 <span class="min-w-0 break-words">{toggle.value}</span>
-                <TextInput className="w-32 shrink-0" bind:value={DBState.db.globalChatVariables[`toggle_${toggle.key}`]} />
-            </div>
+                <textarea
+                    class="risu-field-border field-sizing-content w-full max-h-48 overflow-y-auto resize-none rounded-md shadow-xs px-3 py-2 text-textcolor bg-transparent"
+                    rows="2"
+                    autocomplete="off"
+                    bind:value={DBState.db.globalChatVariables[`toggle_${toggle.key}`]}
+                ></textarea>
+            </label>
         {:else if toggle.type === 'textarea'}
-            <div class="w-full flex gap-2 mt-2 items-start justify-between min-h-10 rounded-md px-1 transition-colors" class:bg-red-900={isToggleDirty(toggle.key)} class:bg-opacity-15={isToggleDirty(toggle.key)}>
-                <span class="min-w-0 break-words mt-1.5">{toggle.value}</span>
-                <TextAreaInput className="w-32 shrink-0" height='20' bind:value={DBState.db.globalChatVariables[`toggle_${toggle.key}`]} />
+            <div class="w-full flex flex-col gap-1 mt-2 rounded-md px-1 py-1 transition-colors" class:bg-red-900={isToggleDirty(toggle.key)} class:bg-opacity-15={isToggleDirty(toggle.key)}>
+                <span class="min-w-0 break-words">{toggle.value}</span>
+                <TextAreaInput className="shrink-0" fullwidth height='28' bind:value={DBState.db.globalChatVariables[`toggle_${toggle.key}`]} />
             </div>
         {:else if toggle.type === 'caption'}
             <div class="w-full mt-1 text-xs text-textcolor2">
