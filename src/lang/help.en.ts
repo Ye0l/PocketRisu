@@ -404,7 +404,7 @@ export const helpEn = {
         iconSize: "Character/persona icon size.",
         textAreaSize: "Height step for editing text boxes (character, lorebook, prompt, etc.). Does not affect the chat input.",
         textAreaTextSize: "Text size step inside those editing text boxes. Does not affect the chat input.",
-        sideBarSize: "Sidebar width step.",
+        sideBarSize: "Default sidebar width step. You can also drag the right edge of the sidebar; that width is kept on this device only. Double-clicking the edge or changing this setting goes back to the default width.",
         assetWidth: "Maximum width for in-chat asset images.",
         chatImageSize: "How large images in messages can get. \"Auto\" fits tall and wide images to the screen. Images are never enlarged beyond their own size or cropped. Images that a character lays out with its own HTML and styles are left alone, except that \"Fixed width\" also limits assets in them.",
         chatImageAlign: "Where images in messages are placed. Images that a character lays out with its own HTML and styles are left alone.",

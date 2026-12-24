@@ -1142,6 +1142,7 @@ export const languageEnglish = {
     textAreaSize: "Input box size",
     textAreaTextSize: "Input text size",
     sideBarSize: "Sidebar Size",
+    sideBarResize: "Drag to resize the sidebar (double-click: default size)",
     embedding: "Embedding",
     syntax: "Syntax",
     run: "Run",

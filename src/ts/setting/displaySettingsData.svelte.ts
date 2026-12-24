@@ -9,6 +9,7 @@ import { changeFullscreen } from '../util';
 import { DEFAULT_IMAGE_REM } from '../gui/chatImage';
 import { updateAnimationSpeed } from '../gui/animation';
 import { updateGuisize } from '../gui/guisize';
+import { saveSideBarWidth } from '../gui/sideBarWidth';
 import { updateTextThemeAndCSS } from '../gui/colorscheme';
 export const displayThemeSettingsItems: SettingItem[] = [
     {
@@ -247,7 +248,10 @@ export const displaySizeSettingsItems: SettingItem[] = [
         helpKey: 'sideBarSize',
         getValue: (db) => String(db.sideBarSize),
         setValue: (db, v) => { db.sideBarSize = Number(v); },
-        onChange: () => updateGuisize(),
+        onChange: () => {
+            saveSideBarWidth(null);
+            updateGuisize();
+        },
         options: {
             selectOptions: [
                 { value: '0', label: '×1.0' },

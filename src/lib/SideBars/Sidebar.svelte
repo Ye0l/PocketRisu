@@ -58,6 +58,8 @@
   import { supportDialogOpen, supportEnabled, initSupport } from "src/ts/support";
 
   import { sideBarSize } from "src/ts/gui/guisize";
+  import { sideBarCssWidth, sideBarWidth } from "src/ts/gui/sideBarWidth";
+  import SidebarResizer from "./SidebarResizer.svelte";
   import DevTool from "./DevTool.svelte";
     import QuickSettingsGui from "../Others/QuickSettingsGUI.svelte";
     import PluginDefinedIcon from "../Others/PluginDefinedIcon.svelte";
@@ -110,6 +112,10 @@
   }
 
   let { hidden = false }: Props = $props();
+
+  let sideBarPanel: HTMLDivElement | undefined = $state()
+  // Set once the edge was dragged; otherwise the size setting applies.
+  let draggedWidth = $derived($sideBarWidth === null ? undefined : sideBarCssWidth($sideBarWidth, !$DynamicGUI))
   initSupport();
 
   sideBarClosing.set(false)
@@ -1136,6 +1142,10 @@
 </div>
 {/if}
 <div
+  bind:this={sideBarPanel}
+  style:width={draggedWidth}
+  style:min-width={$DynamicGUI ? undefined : draggedWidth}
+  style:--sidebar-size={draggedWidth}
   class="setting-area h-full max-xs:relative flex-col overflow-y-auto overflow-x-hidden bg-darkbg py-6 text-textcolor max-h-full"
   class:risu-sidebar={!$sideBarClosing}
   class:w-96={$sideBarSize === 0}
@@ -1265,6 +1275,10 @@
     {/if}
   {/if}
 </div>
+
+{#if !hidden && !$sideBarClosing}
+  <SidebarResizer panel={sideBarPanel} />
+{/if}
 
 {#if $DynamicGUI}
     <div role="button" tabindex="0" class="grow h-full min-w-12"

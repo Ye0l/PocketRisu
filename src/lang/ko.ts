@@ -1245,6 +1245,7 @@ export const languageKorean = {
   textAreaSize: "입력 영역 크기",
   textAreaTextSize: "입력 텍스트 크기",
   sideBarSize: "사이드바 크기",
+  sideBarResize: "끌어서 사이드바 크기 조절 (더블클릭: 기본 크기)",
   embedding: "임베딩",
   syntax: "문법",
   run: "실행",
