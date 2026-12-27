@@ -4,8 +4,9 @@
     import { DynamicGUI } from 'src/ts/stores.svelte'
     import { limitSideBarWidth, saveSideBarWidth, sideBarWidth } from 'src/ts/gui/sideBarWidth'
 
-    // The sidebar panel, whose right edge this sits on.
-    let { panel }: { panel: HTMLElement | undefined } = $props()
+    // The panel that gets the width, and the width of the whole sidebar, whose
+    // right edge this sits on.
+    let { panel, slotWidth }: { panel: HTMLElement | undefined, slotWidth: number } = $props()
 
     let dragging = $state(false)
     let startX = 0
@@ -63,7 +64,7 @@
 </script>
 
 <!-- Outside the panel, which scrolls and has its scrollbar at this edge. -->
-<div class="relative w-0 h-full shrink-0 z-20">
+<div class="{$DynamicGUI ? 'absolute top-0' : 'relative'} w-0 h-full shrink-0 z-20" style:left={$DynamicGUI ? `${slotWidth}px` : undefined}>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
         class="group absolute inset-y-0 left-0 flex items-center cursor-col-resize touch-none select-none outline-hidden {$DynamicGUI ? 'w-5' : 'w-2'}"

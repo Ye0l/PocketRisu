@@ -16,7 +16,8 @@ function messageImage(target: EventTarget | null): HTMLImageElement | null {
 /** The image a click asks to see large, or null if the click is not for that. */
 export function imageToOpen(e: MouseEvent): OpenedImage | null {
     const img = messageImage(e.target)
-    if (!img || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
+    // The placeholder of a hidden image shows nothing more when large.
+    if (!img || img.hasAttribute('data-risu-hidden-image') || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
         return null
     }
     const src = img.currentSrc || img.src

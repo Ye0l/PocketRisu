@@ -40,6 +40,10 @@ describe('imageToOpen', () => {
         expect(click(`<div tabindex="0">${inMessage('<img src="/a.png">')}</div>`)).not.toBeNull()
     })
 
+    it('leaves the placeholder of a hidden image alone', () => {
+        expect(click(inMessage('<img data-risu-hidden-image src="/hidden-image.svg">'))).toBeNull()
+    })
+
     it('ignores clicks with a modifier', () => {
         expect(click(inMessage('<img src="/a.png">'), { ctrlKey: true })).toBeNull()
     })

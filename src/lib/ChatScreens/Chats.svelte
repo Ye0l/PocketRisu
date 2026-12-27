@@ -131,6 +131,7 @@
             rawStreamingText: string
             message?: string
             messageGenerationInfo?: MessageGenerationInfo | null
+            isStreaming: boolean
         }) => void
         updateRerollTarget?: (state: {
             rerollIcon: boolean|'dynamic'|'force'
@@ -898,8 +899,8 @@
             const messageLargePortrait = message.role === 'user' ? (userIconPortrait ?? false) : ((currentCharacter as character).largePortrait ?? false);
             const reloadPointer = reloadPointerMap[i] ?? 0;
             const isRerollTarget = i === lastRealCharIdx;
+            const isStreaming = i === liveStreamingIndex && message.role === 'char';
             const activeStreamingMessage = i === activeStreamingIndex && message.role === 'char';
-            const isLiveStreamingMessage = i === liveStreamingIndex && message.role === 'char';
             const baseKey = (message.chatId ?? '') + '|' + i.toString() + messageLargePortrait.toString() + message.disabled?.toString() + reloadPointer.toString() + (message.swipeId ?? 0).toString() + (message.swipes?.length ?? 0).toString();
             const hashMessageData = activeStreamingMessage ? 0 : dataHashOf(message.data);
             let hashd = hashMessageData + '|' + baseKey;
@@ -959,6 +960,7 @@
                         largePortrait: messageLargePortrait,
                         messageGenerationInfo: message.generationInfo,
                         role: message.role,
+                        isStreaming,
                         name: message.role === 'user' ? currentUsername : currentCharacter.name,
                         isComment: message.isComment ?? false,
                         disabled: message.disabled ?? false,
@@ -988,12 +990,13 @@
                     rawStreamingText: message.data,
                     message: message.data,
                     messageGenerationInfo: message.generationInfo ?? null,
+                    isStreaming,
                 })
                 // A message that stopped being the reroll target must also drop its
                 // swipe-delete control: onDeleteSwipe acts on the current last message.
                 inst?.updateRerollTarget?.(rerollTargetState(message, isRerollTarget))
             }
-            if(isLiveStreamingMessage){
+            if(isStreaming){
                 activeStreamingMount = {
                     hash: currentHash,
                     baseKey,

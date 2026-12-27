@@ -64,6 +64,7 @@
         currentPage?: number;
         totalPages?: number;
         isComment?: boolean;
+        isStreaming?: boolean;
         disabled?: boolean | 'allBefore';
         isOptimizedStreamingMessage?: boolean;
         streamingOptimizationMode?: StreamingDisplayOptimizationMode;
@@ -91,6 +92,7 @@
         currentPage = 1,
         totalPages = 1,
         isComment = false,
+        isStreaming = false,
         disabled = false,
         isOptimizedStreamingMessage = false,
         streamingOptimizationMode = 'off',
@@ -110,10 +112,12 @@
         rawStreamingText: string
         message?: string
         messageGenerationInfo?: MessageGenerationInfo | null
+        isStreaming: boolean
     }){
         isOptimizedStreamingMessage = state.isOptimizedStreamingMessage
         streamingOptimizationMode = state.streamingOptimizationMode
         rawStreamingText = state.rawStreamingText
+        isStreaming = state.isStreaming
         if(state.message !== undefined){
             message = state.message
         }
@@ -494,6 +498,16 @@
 
 {#snippet genInfo()}
     <div class="flex flex-col items-end">
+        {#if messageGenerationInfo?.truncated}
+            <div class="text-sm p-1 text-draculared border-darkborderc float-end mr-2 my-1 rounded-md flex justify-center items-center"
+                    title={language.truncatedMessage}
+            >
+                <Scissors size={20} />
+                <span class="ml-1">
+                    {language.truncated}
+                </span>
+            </div>
+        {/if}
         {#if messageGenerationInfo && (DBState.db.requestInfoInsideChat || aiLawApplies())}
             <button class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center" 
@@ -553,6 +567,7 @@
     {#if editMode}
         <AutoresizeArea bind:value={message} handleLongPress={() => {
             editMode = false
+            edit()
         }} />
     {:else if isComment}
         <div class="w-full flex justify-center text-textcolor2 italic mb-12">
@@ -612,6 +627,7 @@
                     {name}
                     {bodyRoot}
                     renderRevision={chatBodyRevision}
+                    {isStreaming}
                     modelShortName={
                         messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
                     }
@@ -772,8 +788,9 @@
                                     reader.onerror = reject
                                     reader.readAsDataURL(b)
                                 }))
-                                await new Promise((resolve) => {
+                                await new Promise((resolve, reject) => {
                                     imgElement.onload = resolve
+                                    imgElement.onerror = reject
                                 })
                                 canvas.width = imgElement.width
                                 canvas.height = imgElement.height

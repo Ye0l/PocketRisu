@@ -24,6 +24,7 @@
         retranslate: boolean
         renderRevision?: number
         bodyRoot?: HTMLElement|null
+        isStreaming?: boolean
         modelShortName: string
         renderRawStreaming?: boolean
         rawStreamingText?: string
@@ -40,6 +41,7 @@
         retranslate = $bindable(false),
         renderRevision = 0,
         bodyRoot,
+        isStreaming = false,
         modelShortName = '',
         renderRawStreaming = false,
         rawStreamingText = '',
@@ -229,16 +231,26 @@
             wasRawStreaming = true
         }
     })
+    // Chats keeps this instance when the stream ends, so whether to translate
+    // has to be decided again then.
+    let decideTranslationAgain = false
+    $effect.pre(() => {
+        if(isStreaming){
+            decideTranslationAgain = true
+        }
+    })
 
     const markParsing = async (data: string, charArg: string | simpleCharacterArgument, chatID: number, requestedRevision: number, tries?:number) => {
         // track 'translated' and 'retranslate' state
         translated;
         retranslate;
+        isStreaming;
         const preservePendingContent = lastRenderedRevision !== null && requestedRevision !== lastRenderedRevision
         let lastParsedQueue = ''
         let mode = 'notrim' as const
         try {
-            if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
+            if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId) || (decideTranslationAgain && !isStreaming)){
+                decideTranslationAgain = isStreaming
                 lastParsedQueue = ''
                 lastCharArg = charArg
                 lastChatId = chatID
@@ -246,7 +258,7 @@
                 try {
                     // The Auto Translation checkbox is hidden while Translator Language is
                     // Disabled (''), so a stale autoTranslate must not keep translating.
-                    if(DBState.db.autoTranslate && DBState.db.translator){
+                    if(!isStreaming && DBState.db.autoTranslate && DBState.db.translator){
                         if(DBState.db.autoTranslateCachedOnly && DBState.db.translatorType === 'llm'){
                             const cache = DBState.db.translateBeforeHTMLFormatting
                             ? await getLLMCache(data)
@@ -277,7 +289,7 @@
                     console.error(error)
                 }
             }
-            if(retranslate || translated){
+            if(!isStreaming && (retranslate || translated)){
                 const translationRequest = {
                     data,
                     charArg,
