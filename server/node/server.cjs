@@ -1494,6 +1494,8 @@ app.get('/manifest.json', async (req, res, next) => {
         next(); // fall back to the static file
     }
 });
+// RapidCBS emits /logo2.png for {{risu}}. Keep CBS output and saved variables intact.
+app.get('/logo2.png', (_req, res) => res.sendFile(path.join(process.cwd(), 'dist/legacy-logo.png')));
 app.use(express.static(path.join(process.cwd(), 'dist'), {index: false, maxAge: 0}));
 app.use(express.json({ limit: '100mb' }));
 

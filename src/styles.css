@@ -785,7 +785,7 @@ body {
 :where(.chattext, .chattext2) :where(img:not([draggable="true"])) {
   -webkit-user-drag: none;
 }
-:where(.chattext, .chattext2) :where(img:not(:is(a, button, label, summary, [risu-btn], [risu-trigger], [onclick], [tabindex], [role="button"]) *, [risu-btn], [risu-trigger], [onclick], [tabindex], [role="button"], [data-risu-hidden-image])) {
+:where(.chattext, .chattext2) :where(img:not(:is(dialog, a, button, label, summary, [risu-btn], [risu-trigger], [onclick], [tabindex], [role="button"]) *, [risu-btn], [risu-trigger], [onclick], [tabindex], [role="button"], [data-risu-hidden-image])) {
   cursor: zoom-in;
 }
 

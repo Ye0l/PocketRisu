@@ -784,6 +784,7 @@ export function setDatabase(data:Database){
     data.hamburgerButtonBottom ??= false
     data.hideLeftBarCollapseButton ??= false
     data.dynamicModelRegistry ??= true
+    data.useLegacyCBS ??= false
     data.saveSignatures ??= false
     data.nodeOnlyScrollButtonType ??= 'four'
     data.nodeOnlyHideRecentChats ??= false
@@ -1680,6 +1681,7 @@ export interface Database{
     enableRemoteSaving?:boolean
     blockquoteStyling?:boolean
     dynamicModelRegistry?:boolean
+    useLegacyCBS?:boolean
     nodeOnlyScrollButtonType?:'four'|'two'|'off'
     nodeOnlyHideRecentChats?:boolean
     // Deactivated characters (src/ts/characterArchive.ts). Their bodies live
@@ -2329,6 +2331,8 @@ export function normalizeChat(chat: Partial<Chat>): Chat {
 }
 
 export interface Chat{
+    /** The user finished or skipped this chat’s onboarding. */
+    onboardingDone?:boolean
     message: Message[]
     note:string
     name:string
@@ -2404,8 +2408,7 @@ export interface OnboardingQuestion{
 
 /**
  * A creator-defined set of choices shown before a chat starts (upstream card
- * spec, `extensions.risuai.onboarding`). PocketRisu keeps the data through
- * card import/export but does not show it yet.
+ * spec, `extensions.risuai.onboarding`).
  */
 export interface CharacterOnboarding{
     enabled:boolean
@@ -2414,6 +2417,8 @@ export interface CharacterOnboarding{
     description?:string
     questions:OnboardingQuestion[]
     html?:string
+    fullCustomHTML?:boolean
+    floatingButtonHTML?:string
     /** Also shows a floating button on the chat screen that opens the onboarding. */
     floatingButton?:boolean
 }
